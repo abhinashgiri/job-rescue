@@ -14,7 +14,7 @@ from typing import Optional
 from .models import Filters, Profile, Settings
 
 APP_NAME = "Job Rescue"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DEFAULT_PORT = 8787
 KEYRING_SERVICE = "jobrescue"
 API_KEY_SECRET = "anthropic_api_key"

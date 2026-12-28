@@ -32,7 +32,7 @@ function Editor({ track, onDone, onChange }) {
     <div class="grid">
       <${TextField} wide label="Role name" value=${t.name} placeholder="Backend" onChange=${(name) => draft.set({ name })} />
       <${ChipsField} label="Words in the job title" value=${t.title_keywords} placeholder="backend, software engineer"
-        hint="A job belongs to this role when its title has any of these." onChange=${(title_keywords) => draft.set({ title_keywords })} />
+        hint="A job belongs to this role when its title has any of these. Left empty on a new role, its name is used." onChange=${(title_keywords) => draft.set({ title_keywords })} />
       <${ChipsField} label="Words that rule a title out" value=${t.exclude_keywords} placeholder="frontend, intern"
         onChange=${(exclude_keywords) => draft.set({ exclude_keywords })} />
       <${TextArea} label="Notes for Claude" rows=${3} value=${t.notes}

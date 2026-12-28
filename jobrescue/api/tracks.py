@@ -39,6 +39,9 @@ def list_tracks() -> list[Track]:
 
 @router.post("")
 async def create_track(body: TrackIn) -> Track:
+    if not clean_words(body.title_keywords):
+        # A role with no title words matches nothing; its own name is the obvious first word.
+        body = body.model_copy(update={"title_keywords": [body.name]})
     columns = _columns(body)
     with db.session() as conn:
         cur = conn.execute(
