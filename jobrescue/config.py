@@ -1,0 +1,194 @@
+"""Data directory, typed settings/profile/filters access, and the local secret store.
+
+FOUNDATION file: see ARCHITECTURE.md before changing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+from typing import Optional
+
+from .models import Filters, Profile, Settings
+
+APP_NAME = "Job Rescue"
+VERSION = "0.1.0"
+DEFAULT_PORT = 8787
+KEYRING_SERVICE = "jobrescue"
+API_KEY_SECRET = "anthropic_api_key"
+
+
+# --- paths ------------------------------------------------------------------
+
+
+def data_dir() -> Path:
+    root = os.environ.get("JOBRESCUE_HOME")
+    path = Path(root).expanduser() if root else Path.home() / ".jobrescue"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def db_path() -> Path:
+    return data_dir() / "jobrescue.db"
+
+
+def _subdir(name: str) -> Path:
+    path = data_dir() / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def resumes_dir() -> Path:
+    return _subdir("resumes")
+
+
+def screenshots_dir() -> Path:
+    return _subdir("screenshots")
+
+
+def browser_profile_dir() -> Path:
+    return _subdir("browser-profile")
+
+
+# --- settings / profile / filters -------------------------------------------
+
+
+def get_settings() -> Settings:
+    from . import db
+
+    settings = Settings.model_validate(db.kv_get("settings", {}) or {})
+    settings.api_key_set = has_api_key()
+    return settings
+
+
+def save_settings(settings: Settings) -> Settings:
+    from . import db
+
+    db.kv_set("settings", settings.model_dump(exclude={"api_key_set"}))
+    return get_settings()
+
+
+def get_profile() -> Profile:
+    from . import db
+
+    return Profile.model_validate(db.kv_get("profile", {}) or {})
+
+
+def save_profile(profile: Profile) -> Profile:
+    from . import db
+
+    db.kv_set("profile", profile.model_dump())
+    return profile
+
+
+def get_filters() -> Filters:
+    from . import db
+
+    return Filters.model_validate(db.kv_get("filters", {}) or {})
+
+
+def save_filters(filters: Filters) -> Filters:
+    from . import db
+
+    db.kv_set("filters", filters.model_dump())
+    return filters
+
+
+# --- secret store -----------------------------------------------------------
+#
+# Secrets (the Claude API key, passwords of accounts the agent creates on employer
+# sites) go to the OS keychain through `keyring` when one is usable, otherwise to
+# `secrets.json` in the data dir with mode 0600. They never go to the database, the
+# logs, the frontend or the model.
+
+
+def _keyring():
+    if os.environ.get("JOBRESCUE_NO_KEYRING"):
+        return None
+    try:
+        import keyring
+        from keyring.backends import fail
+
+        backend = keyring.get_keyring()
+        if isinstance(backend, fail.Keyring):
+            return None
+        # Chained/null backends on headless boxes report a priority <= 0.
+        if getattr(backend, "priority", 1) <= 0:
+            return None
+        return keyring
+    except Exception:
+        return None
+
+
+def _secrets_file() -> Path:
+    return data_dir() / "secrets.json"
+
+
+def _read_file_secrets() -> dict[str, str]:
+    path = _secrets_file()
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_file_secrets(secrets: dict[str, str]) -> None:
+    path = _secrets_file()
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(secrets, handle)
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
+
+
+def get_secret(name: str) -> Optional[str]:
+    kr = _keyring()
+    if kr is not None:
+        try:
+            value = kr.get_password(KEYRING_SERVICE, name)
+            if value is not None:
+                return value
+        except Exception:
+            pass
+    return _read_file_secrets().get(name)
+
+
+def set_secret(name: str, value: str) -> None:
+    kr = _keyring()
+    if kr is not None:
+        try:
+            kr.set_password(KEYRING_SERVICE, name, value)
+            return
+        except Exception:
+            pass
+    secrets = _read_file_secrets()
+    secrets[name] = value
+    _write_file_secrets(secrets)
+
+
+def delete_secret(name: str) -> None:
+    kr = _keyring()
+    if kr is not None:
+        try:
+            kr.delete_password(KEYRING_SERVICE, name)
+        except Exception:
+            pass
+    secrets = _read_file_secrets()
+    if name in secrets:
+        del secrets[name]
+        _write_file_secrets(secrets)
+
+
+def has_api_key() -> bool:
+    """True when the app can find a Claude credential without asking the user."""
+    if get_secret(API_KEY_SECRET):
+        return True
+    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))

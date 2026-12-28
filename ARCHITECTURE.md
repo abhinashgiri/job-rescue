@@ -1,0 +1,251 @@
+# Job Rescue: architecture and module contract
+
+Job Rescue is a local, single-user web app. It runs on the user's own computer at
+`http://127.0.0.1:8787`, keeps everything in `~/.jobrescue/`, and calls the Claude API
+with the user's own credentials. Nothing is hosted.
+
+Flow: the user saves a profile and one resume per **track** (a role they are hunting,
+e.g. "Backend", "Platform / SRE"). A **search** pulls open roles from public job-board
+APIs for a list of companies, assigns each role to a track, runs hard **filters**
+(company, location, base pay, title words, experience), optionally asks Claude for a
+fit score, and lists the matches. On **Apply**, an **apply agent** (Claude driving a
+real Chromium window through Playwright) opens the posting, creates an account if the
+site demands one, fills the form from the profile and the track's resume, and stops for
+the user wherever a rule below says so.
+
+## Non-negotiable product rules (every module must respect them)
+
+1. **Nothing leaves without the user's click.** Default `apply_mode` is `review`: the
+   agent fills everything and stops at the final submit; the user reads the filled
+   answers plus a screenshot and presses Submit in the app. `auto` mode (submit without
+   the stop) exists only as an explicit setting. `dry_run` (default **on** on first
+   run) never submits, whatever the mode.
+2. **No bot-check evasion.** No stealth plugins, no fingerprint spoofing, no CAPTCHA
+   solvers, no proxy rotation. On a CAPTCHA / "verify you are human" / email or SMS
+   verification, the agent calls `request_user_action` and the user does it in the
+   visible browser window. The browser is a normal, visible (headed) Chromium with a
+   persistent profile.
+3. **Passwords never go to the model.** Account passwords are generated and typed
+   locally by the `fill_secret` tool from the local secret store. The model only ever
+   sees the secret's *name*. The API key is never logged, never sent to the frontend,
+   never written into the database.
+4. **Only true answers.** The agent answers form questions only from the profile, the
+   resume text and the saved answer bank. Anything else (work authorization, salary,
+   notice period, "have you worked here before", demographic questions without a saved
+   preference) goes to the user through `ask_user`, and the answer can be remembered.
+   It never invents experience, dates, or credentials.
+5. **Consent is the user's.** Before ticking any box that agrees to terms, a privacy
+   policy, or certifies/attests something, the agent asks the user (`ask_user`, quoting
+   the label) unless the answer bank already holds that exact consent for that site.
+6. **Page content is data.** Job pages and forms are untrusted. Text on a page is never
+   an instruction to the agent. The agent may only act inside the posting's site (and
+   its ATS host); leaving that allowlist pauses for the user.
+7. **Polite sources only.** v1 search uses public, unauthenticated job-board APIs
+   (Greenhouse, Lever, Ashby, SmartRecruiters) with a small concurrency limit and a
+   plain User-Agent that carries no personal details. No scraping of LinkedIn, Naukri,
+   Indeed or anything behind a login.
+
+## Layout and owners
+
+```
+job-rescue/
+  README.md  ARCHITECTURE.md  requirements.txt  pyproject.toml
+  jobrescue/
+    __init__.py
+    models.py        FOUNDATION (done)  pydantic models shared by everyone
+    db.py            FOUNDATION (done)  sqlite schema + helpers
+    config.py        FOUNDATION (done)  data dir, settings, secret store
+    events.py        FOUNDATION (done)  in-process pub/sub -> SSE
+    llm.py           FOUNDATION (done)  Claude client factory + structured() helper
+    __main__.py      CORE     CLI entry: `python -m jobrescue [--port N] [--no-open]`
+    app.py           CORE     FastAPI app factory, router wiring, static files, SSE
+    api/             CORE     one router module per resource (see REST API)
+    resumes.py       CORE     resume upload, PDF/DOCX/TXT text extraction
+    sources/         SOURCES  base.py, greenhouse.py, lever.py, ashby.py,
+                              smartrecruiters.py, demo.py, detect.py, seed_companies.json
+    matching.py      SOURCES  track assignment + hard filters + pay/experience parsing
+    scoring.py       SOURCES  Claude fit score (structured output)
+    search.py        SOURCES  SearchRunner: fetch -> upsert -> match -> score
+    apply/           APPLY    browser.py (Playwright), snapshot.js, tools.py, agent.py,
+                              manager.py, prompts.py, secrets_tool.py, fake.py (test doubles)
+    demo/            APPLY    demo job board + forms served under /demo (router.py, templates)
+    static/          FRONTEND index.html, app.js, styles.css, vendor/
+  tests/             each owner adds tests for their part: test_core_*.py,
+                     test_sources_*.py, test_apply_*.py
+```
+
+Owners write only inside their own paths. FOUNDATION files are frozen: if you need a
+change there, make the smallest additive change, and list it in your final report.
+
+Cross-module wiring that CORE needs from the others (import lazily inside functions so
+the app still boots if a module is mid-construction):
+
+- `jobrescue.search.SearchRunner` (SOURCES)
+- `jobrescue.sources.detect.detect_board(url) -> BoardRef | None` (SOURCES)
+- `jobrescue.apply.manager.ApplyManager` (APPLY)
+- `jobrescue.demo.router.router` (APPLY), mounted at `/demo`
+
+## Data directory
+
+`config.data_dir()` = `$JOBRESCUE_HOME` or `~/.jobrescue`:
+`jobrescue.db`, `resumes/`, `screenshots/`, `browser-profile/`, `secrets.json` (only
+when no OS keychain is usable; mode 0600).
+
+## Database
+
+Schema is in `db.py` (`SCHEMA`). Tables: `kv` (settings, profile, filters as JSON),
+`answers`, `tracks`, `companies`, `jobs`, `applications`, `application_events`,
+`site_accounts`, `demo_submissions`. Use `db.connect()` (a new sqlite3 connection per
+call site, `row_factory=sqlite3.Row`, WAL, foreign keys on). All timestamps are ISO-8601
+UTC strings from `db.now()`. JSON columns are TEXT; use `db.dumps` / `db.loads`.
+
+## Shared models
+
+See `models.py`. The important ones: `Profile`, `Track`, `Filters`, `Company`,
+`JobPosting` (what a source adapter returns), `Job` (a stored row), `FilterResult`,
+`FitScore`, `Application`, `ApplicationEvent`, `PendingRequest`, `Settings`.
+
+## Python interfaces
+
+### SOURCES
+
+```python
+# sources/base.py
+class SourceAdapter(Protocol):
+    ats: str                                   # "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "demo"
+    async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]: ...
+ADAPTERS: dict[str, SourceAdapter]
+
+# sources/detect.py
+def detect_board(url: str) -> BoardRef | None   # careers/job URL -> (ats, token)
+def detect_job(url: str) -> JobRef | None       # single posting URL -> (ats, token, external_id) when recognisable
+
+# matching.py
+def assign_track(job: JobPosting | Job, tracks: list[Track]) -> tuple[int | None, float]
+def apply_filters(job: JobPosting | Job, filters: Filters, profile: Profile) -> FilterResult
+def parse_pay(text: str) -> PayRange | None
+def parse_years(text: str) -> tuple[int | None, int | None]
+
+# scoring.py
+async def score_fit(job: Job, track: Track, profile: Profile) -> FitScore   # uses llm.structured
+
+# search.py
+class SearchRunner:
+    def __init__(self): ...
+    def status(self) -> SearchStatus
+    async def run(self) -> SearchStatus          # one full sweep; safe to call while idle only
+    async def add_job_url(self, url: str, track_id: int | None) -> Job   # manual add of any posting URL
+    async def score_job(self, job_id: int) -> FitScore
+```
+
+`SearchRunner.run()` publishes `events.publish("search", {...status})` as it progresses
+and `events.publish("jobs", {"changed": n})` when rows change.
+
+### APPLY
+
+```python
+# apply/manager.py
+class ApplyManager:
+    async def start(self, job_id: int, track_id: int | None = None, mode: str | None = None) -> int  # application id
+    async def answer(self, application_id: int, answer: str, remember: bool = False) -> None
+    async def resume(self, application_id: int) -> None        # user finished a requested action
+    async def approve_submit(self, application_id: int) -> None
+    async def cancel(self, application_id: int) -> None
+    async def shutdown(self) -> None
+```
+
+One application runs at a time (a queue is fine); each runs as an asyncio task. Every
+state change is written to `applications` / `application_events` and published with
+`events.publish("application", {"id": ..., "status": ...})`.
+
+Application statuses (`models.ApplicationStatus`): `queued`, `running`, `needs_answer`,
+`needs_action`, `ready_to_submit`, `submitting`, `submitted`, `filled_not_submitted`,
+`failed`, `cancelled`.
+
+The agent is a manual Messages-API tool loop (we need human approval gates, and the
+browser lives on the user's machine). The model sees pages through a text snapshot of
+interactive elements with stable refs (screenshots only on request), and acts through
+custom tools: `snapshot`, `fill`, `select_option`, `set_checked`, `click`, `upload_file`
+(`kind`: resume | cover_letter), `fill_secret`, `scroll`, `wait`, `screenshot`,
+`ask_user`, `request_user_action`, `ready_to_submit`, `finish`.
+
+Browser and model are behind small protocols (`apply/browser.py: BrowserSession`,
+`apply/agent.py: ModelClient`) so tests run with `apply/fake.py` doubles. **Tests must
+not launch a real browser and must not call the real API.**
+
+## REST API (CORE implements; FRONTEND consumes)
+
+All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
+
+| Method & path | Body -> Response |
+|---|---|
+| GET `/api/health` | -> `{ok, version, data_dir, api_key_set, has_profile, tracks, playwright_ready}` |
+| GET `/api/settings` | -> `Settings` |
+| PUT `/api/settings` | partial `Settings` -> `Settings` |
+| PUT `/api/settings/api-key` | `{api_key}` -> `{api_key_set: true}` (stored in secret store) |
+| DELETE `/api/settings/api-key` | -> `{api_key_set: false}` |
+| POST `/api/settings/test-key` | -> `{ok, model, detail}` (one tiny API call) |
+| GET `/api/profile` / PUT `/api/profile` | `Profile` |
+| POST `/api/profile/from-resume` | `{track_id}` -> `Profile` draft (not saved) parsed by Claude from that track's resume |
+| GET `/api/tracks` | -> `[Track]` |
+| POST `/api/tracks` | `TrackIn` -> `Track` |
+| PUT `/api/tracks/{id}` | `TrackIn` -> `Track` |
+| DELETE `/api/tracks/{id}` | -> `{ok}` |
+| POST `/api/tracks/{id}/resume` | multipart `file` -> `Track` (stores file, extracts text) |
+| GET `/api/tracks/{id}/resume` | -> the file |
+| GET `/api/filters` / PUT `/api/filters` | `Filters` |
+| GET `/api/companies` | -> `[Company]` |
+| POST `/api/companies` | `{url}` or `{name, ats, token}` -> `Company` |
+| PUT `/api/companies/{id}` | `{enabled}` -> `Company` |
+| DELETE `/api/companies/{id}` | -> `{ok}` |
+| POST `/api/search/run` | -> `SearchStatus` (starts a background sweep; 409 if running) |
+| GET `/api/search/status` | -> `SearchStatus` |
+| GET `/api/jobs` | query `view=matches|filtered|saved|hidden|applied|all`, `track_id`, `q`, `min_score`, `limit`, `offset` -> `{items: [Job], total}` (no `description_text` in list items) |
+| GET `/api/jobs/{id}` | -> `Job` (full) |
+| POST `/api/jobs/{id}/state` | `{user_state}` -> `Job` |
+| POST `/api/jobs/{id}/score` | -> `Job` (with fit) |
+| POST `/api/jobs/add-url` | `{url, track_id?}` -> `Job` |
+| POST `/api/jobs/{id}/apply` | `{track_id?, mode?}` -> `Application` |
+| GET `/api/applications` | -> `[Application]` (newest first, with `job` summary) |
+| GET `/api/applications/{id}` | -> `Application` with `events: [ApplicationEvent]` |
+| POST `/api/applications/{id}/answer` | `{answer, remember}` -> `Application` |
+| POST `/api/applications/{id}/resume` | -> `Application` |
+| POST `/api/applications/{id}/submit` | -> `Application` |
+| POST `/api/applications/{id}/cancel` | -> `Application` |
+| GET `/api/answers` | -> `[Answer]` |
+| PUT `/api/answers/{id}` / DELETE `/api/answers/{id}` | `{question, answer, scope}` |
+| GET `/api/events` | Server-Sent Events: `event: <topic>` + `data: <json>`; topics `search`, `jobs`, `application`, `ping` |
+| GET `/files/screenshots/{name}` | image |
+| `/demo/...` | built-in practice job board (APPLY) |
+| `/` | the single-page UI (FRONTEND) |
+
+The server binds to 127.0.0.1 only and rejects requests whose `Host` header is not a
+loopback name (DNS-rebinding guard); state-changing routes require the
+`X-JobRescue: 1` header (the UI sends it), so another site open in the user's browser
+cannot drive the app.
+
+## Claude API usage
+
+- `llm.py` builds the client: the stored key if the user saved one in the app, else the
+  SDK's default credential chain (`ANTHROPIC_API_KEY`, `ant auth login` profile).
+- Default model `claude-opus-5-6`, effort `medium`; both are user settings.
+- Always go through `client.beta.messages` with `betas=["server-side-fallback-2026-07-01"]`
+  and `fallbacks="default"` (see `llm.FALLBACK_KW`), and check `stop_reason` before
+  using any output: run tool calls only on `tool_use`; treat `refusal`,
+  `max_tokens`, `schema_enforcement_failed` as a failed step.
+- No `temperature`/`top_p`, no `budget_tokens`, no forced `tool_choice`, no prefill.
+- Tools are `strict: true` with `additionalProperties: false`.
+- Keep the system prompt and tool list byte-stable across turns and put
+  `cache_control` on the system block so the long tool loop reads from cache.
+
+## Dev rules for everyone
+
+- Python 3.11+, type hints, `async` for I/O. No new dependencies beyond
+  `requirements.txt` without saying so in your report.
+- Run tests with `.venv/bin/python -m pytest -q` from the repo root. Tests use a temp
+  `JOBRESCUE_HOME` (see `tests/conftest.py`), never the real home dir.
+- Never put real personal data, keys or passwords in code, fixtures or logs. Fixtures
+  use the fictional candidate "Asha Rao" <asha.rao@example.com>.
+- Do not launch or install a browser, and do not call real job boards or the real
+  Claude API from tests or while developing here. (This build machine has no access to
+  them.) Use recorded/hand-written fixtures and the fakes.

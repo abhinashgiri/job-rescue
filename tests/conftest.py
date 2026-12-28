@@ -1,0 +1,14 @@
+"""Shared test setup: every test gets a fresh, private data dir and no keychain."""
+
+import os
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBRESCUE_HOME", str(tmp_path / "jobrescue-home"))
+    monkeypatch.setenv("JOBRESCUE_NO_KEYRING", "1")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    yield

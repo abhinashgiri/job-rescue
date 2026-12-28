@@ -1,0 +1,9 @@
+[project]
+name = "jobrescue"
+version = "0.1.0"
+description = "A local app that finds open roles and files the application for you."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
