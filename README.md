@@ -1,6 +1,6 @@
 # Job Rescue
 
-Job Rescue is a web app that runs on your own computer, for one person. You give it a profile, one resume per role you are hunting for, and your filters; it reads public company job boards and lists the open jobs that match. When you press Apply, Claude fills in the application in a Chromium window you can watch, and stops for you where a person is needed.
+Job Rescue is a web app for one person. It runs on your own computer, or on a server of yours if you prefer. You give it a profile, one resume per role you are hunting for, and your filters; it reads public company job boards and lists the open jobs that match. When you press Apply, Claude fills in the application in a Chromium browser you can watch, and stops for you where a person is needed.
 
 ## Quick start
 
@@ -31,6 +31,16 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 or by pasting an API key under Settings once the app is running. A pasted key is stored in the OS keychain when one is usable, otherwise in `~/.jobrescue/secrets.json` with mode 0600. If there are several, the order is: key saved in the app, environment, `ant auth login`. Settings and the startup banner say which one is in use.
 
 The app opens at http://127.0.0.1:8787 and answers only on this computer.
+
+## Running it on a server
+
+The same app can run in a container, so you can use it from any browser. [deploy/README.md](deploy/README.md) has the steps. Know this first:
+
+- You log in with one password, which you set as `JOBRESCUE_PASSWORD`. The app does not start in server mode without it.
+- There is no local browser window. You watch and use Claude's browser in a **browser view** inside the app's page.
+- The image is untested: it has not been built or run yet.
+
+The rest of this page describes the app on your own computer.
 
 ## First run: the practice board
 
@@ -70,7 +80,7 @@ It stops for you at:
 - pages outside the job's own site
 - the final submit, in Review mode
 
-Site passwords are generated and typed on your computer and are never sent to the model. The **Accounts** screen lists the accounts and can show each password.
+Site passwords are generated and typed by the app and are never sent to the model. The **Accounts** screen lists the accounts and can show each password.
 
 ## Modes
 
@@ -133,7 +143,7 @@ The code was built and tested on a machine with no browser, no access to the job
 4. The account-wall and human-check practice jobs, including handing over to you and back.
 5. One submission in Review mode that shows up under `/demo/submissions`.
 6. A search with one known company on each of the four boards. Compare a few jobs with the live board: title, place, pay, description. Then see which starter companies report errors.
-7. A dry run on one real posting per board, watching the window throughout.
+7. A dry run on one real posting per board, watching the browser throughout.
 
 ## Layout
 

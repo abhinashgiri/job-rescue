@@ -1,6 +1,6 @@
 # Running Job Rescue on a server
 
-The image runs the app, the agent's Chromium on a virtual display, and a VNC server that only the app can reach. You log in with one password, and watch and operate the browser inside the app's page.
+The image runs the app, the agent's Chromium on a virtual display, and a password-protected VNC server that only accepts connections from inside the container. You log in with one password, and watch and operate the browser inside the app's page.
 
 **This image is untested.** It was written on a machine where it could not be built or run. The start script was only syntax-checked and tried with stand-in programs. Try it on your own computer first, and do a dry run on the practice job board before using it for real applications.
 
@@ -29,7 +29,7 @@ Open http://localhost:8787 and log in. `docker stop jobrescue` stops it; your da
 | `JOBRESCUE_PUBLIC_HOST` | Host names the app answers for, separated by commas, without `https://`. Requests for any other host get a 403. Not needed for `localhost`, or on Railway with its generated domain. |
 | `PORT` | Port the app listens on. Default 8787. Most platforms set it for you. |
 | `JOBRESCUE_BROWSER_VIEW` | Set to `0` to switch the browser view off. You then cannot step in for CAPTCHAs, codes and consent boxes. |
-| `JOBRESCUE_VNC_PORT` | Internal port of the VNC server. Default 5900. Change it only if it clashes. Never publish it: it has no password. |
+| `JOBRESCUE_VNC_PORT` | Internal port of the VNC server. Default 5900. Change it only if it clashes. Never publish it. |
 
 The image already sets these; leave them alone unless you know why:
 
@@ -40,7 +40,7 @@ The image already sets these; leave them alone unless you know why:
 | `JOBRESCUE_CHROMIUM_NO_SANDBOX` | `1`: Chromium runs with `--no-sandbox` |
 | `JOBRESCUE_NO_KEYRING` | `1`: a container has no keychain, so secrets go to a file |
 
-Add the Claude API key in the app under Settings, or set `ANTHROPIC_API_KEY`.
+Give the Claude API key as the environment variable `ANTHROPIC_API_KEY` on the host. You can also type it into the app under Settings, but then it is stored unencrypted in `/data/secrets.json`, on the volume and in its backups.
 
 ## On a container platform
 
@@ -55,7 +55,9 @@ You need:
 
 The container starts as root for one step: it gives the files in `/data` to the unprivileged `app` user (uid 10001), because platforms usually mount new volumes as root. Everything after that runs as `app`. If your platform forbids root, make the volume writable for the user it picks.
 
-If the display, the VNC server or the app stops, the container exits so the platform can restart it. An application that was running then is marked as interrupted. Restarts also log you out.
+If the display, the VNC server or the app stops, the container exits so the platform can restart it. An application that was running then is marked as interrupted.
+
+Leave the platform's own HTTP health check unset. Its requests often carry a host name of their own, and the app answers 403 to any host name that is not listed in `JOBRESCUE_PUBLIC_HOST`. The image has its own `HEALTHCHECK`. If your platform insists on one, use the path `/api/health` and add the host name it sends to `JOBRESCUE_PUBLIC_HOST`.
 
 ### Railway
 
@@ -70,6 +72,9 @@ If the display, the VNC server or the app stops, the container exits so the plat
 - **More blocked sites than at home.** Job sites' bot protection blocks server IP addresses more often than home connections. The app does not try to get around that; apply on those sites yourself.
 - **Chromium runs with `--no-sandbox`.** Most containers do not allow its sandbox. A malicious page that breaks out of Chromium would reach the container's `app` user and `/data`.
 - **Secrets are in a file.** The Claude key (if you save it in the app) and the site passwords are in `/data/secrets.json`, readable only by the `app` user but not encrypted. Anyone with access to the volume or its backups can read them.
-- **The login password is the only lock.** Whoever has it controls the agent's browser and every site it is signed in to. Use a long one you use nowhere else.
+- **The login password is the only lock.** It is all that stands between the internet and your resumes, your Claude key, your site passwords and every site the agent's browser is signed in to. Use a long random one you use nowhere else.
+- **Others can lock the login for a while.** Anyone who can open the login page can keep guessing wrong, and that blocks new logins for everyone, up to 15 minutes at a time. Sessions that are already open are not affected.
+- **A restart logs you out.** Sessions are kept in memory only.
+- **The browser view has its own password.** Every start makes a new random VNC password and the app hands it to the browser view once you are logged in, so a web page open in the agent's browser cannot take over the screen; you never need to type it.
 - **Pasting.** Your clipboard does not reach the remote browser by itself. Use **Paste text** above the browser view. Characters outside Western European alphabets may not survive.
 - **Untested.** See the top of this page.

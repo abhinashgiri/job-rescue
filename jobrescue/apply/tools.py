@@ -134,10 +134,10 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "request_user_action",
-        "Ask the user to do something themselves in the browser window: a human check, an email or SMS code, a "
+        "Ask the user to do something themselves in the browser: a human check, an email or SMS code, a "
         "sign-in you cannot do. The run waits until they say it is done.",
         {
-            "action": {"type": "string", "description": "What to do in the window, step by step but short."},
+            "action": {"type": "string", "description": "What to do in the browser, step by step but short."},
             "reason": {"type": "string", "description": "Why the user has to do it."},
         },
     ),
@@ -449,7 +449,7 @@ class ToolExecutor:
         if el.is_human_check or HUMAN_CHECK_HOSTS.search(el.frame_url):
             raise ToolError(
                 "This is a human check. Only the user may do it: call request_user_action and ask them to "
-                "complete it in the browser window."
+                "complete it in the browser."
             )
         await self._ensure_frame(el)
         if el.disabled:
@@ -902,7 +902,7 @@ class ToolExecutor:
         if _ASKS_SECRET.search(question) or _ASKS_SECRET.search(field_label):
             raise ToolError(
                 "Never ask for passwords or codes. Use fill_secret for this site's password, or "
-                "request_user_action so the user types it in the browser window."
+                "request_user_action so the user types it in the browser."
             )
         question = self.redact(question.strip())
         label = self.redact(field_label.strip())
@@ -953,7 +953,7 @@ class ToolExecutor:
         await self.browser.bring_to_front()
         await self.channel.ask(PendingRequest(kind="action", prompt=prompt), host=self.site_host())
         self.state.user_acted = True
-        self._event("answer", "You finished the step in the browser window")
+        self._event("answer", "You finished the step in the browser")
         return await self._after("The user says it is done.")
 
     # --- tools: ending ---------------------------------------------------------

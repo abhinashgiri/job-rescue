@@ -287,7 +287,7 @@ ApplicationStatus = Literal[
     "queued",
     "running",
     "needs_answer",  # agent asked a question (ask_user)
-    "needs_action",  # user must do something in the browser window
+    "needs_action",  # user must do something in the browser
     "ready_to_submit",  # review mode: everything filled, waiting for approval
     "submitting",
     "submitted",

@@ -85,7 +85,7 @@ class FakeBrowser:
 
     def current_url(self) -> str:
         if self.closed:
-            raise BrowserClosed("The browser window was closed.")
+            raise BrowserClosed("The browser was closed.")
         return self._history[-1] if self._history else "about:blank"
 
     def take_dialogs(self) -> list[str]:

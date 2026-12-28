@@ -76,7 +76,8 @@ def test_every_api_route_needs_a_session(app, web):
 
 
 @pytest.mark.parametrize("path", ["/api", "/api/nope", "/api/session/x", "/api/login", "/api/health/", "/files/x.png",
-                                  "/browser", "/browser/", "/browser/ws", "/browser/anything"])  # fmt: skip
+                                  "/browser", "/browser/", "/browser/ws", "/browser/credentials",
+                                  "/browser/anything"])  # fmt: skip
 def test_unknown_protected_paths_401(web, path):
     assert web.get(path).status_code == 401
 
@@ -118,6 +119,8 @@ def test_login_opens_everything(web):
     (config.screenshots_dir() / "a.png").write_bytes(b"\x89PNG")
     shot = web.get("/files/screenshots/a.png")
     assert shot.status_code == 200 and shot.headers["cache-control"] == "no-store"
+    secret = web.get("/browser/credentials")
+    assert secret.json() == {"password": ""} and secret.headers["cache-control"] == "no-store"
     assert web.get("/demo/").status_code == 200
     assert web.get("/jobs/3").status_code == 200
     for path in ("/api/nope", "/files/nope", "/browser/nope"):

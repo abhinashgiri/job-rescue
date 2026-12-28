@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts the virtual display, the window manager, the VNC server (loopback only) and the
-# app. If the display, the VNC server or the app ends, the container ends, so the host can
+# Starts the virtual display, the window manager, the VNC server (loopback only, with a
+# password) and the app. If the display, the VNC server or the app ends, the container ends, so the host can
 # restart it in a clean state.
 set -euo pipefail
 
@@ -34,7 +34,26 @@ rm -f "/tmp/.X${SCREEN}-lock" "$X_SOCKET"
 rm -f "$DATA"/browser-profile/Singleton{Lock,Cookie,Socket}
 
 # The helpers have no use for the secrets in the environment.
-HELPER=(env -u JOBRESCUE_PASSWORD -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN)
+HELPER=(env -u JOBRESCUE_PASSWORD -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u JOBRESCUE_VNC_PASSWORD_FILE)
+
+# A new VNC password on every start. Loopback alone is not enough: x11vnc also answers
+# WebSocket handshakes, so a page open in the agent's browser could otherwise connect to
+# this port and take over the display. VNC only uses the first 8 characters.
+RUN_DIR=/tmp/jobrescue-run
+VNC_PASSWORD_FILE="$RUN_DIR/vnc-password"
+VNC_AUTH_FILE="$RUN_DIR/vnc-auth"
+rm -rf "$RUN_DIR"
+mkdir -m 700 "$RUN_DIR"
+VNC_PASSWORD="$(python -c 'import secrets, string
+print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8)))')"
+[ "${#VNC_PASSWORD}" = 8 ] || { log "could not make a VNC password"; exit 1; }
+printf '%s\n' "$VNC_PASSWORD" > "$VNC_PASSWORD_FILE"
+# This form takes the password as an argument, so it shows in the container's process list
+# for a moment. Nothing but this script is running yet, and no web page can read that list.
+"${HELPER[@]}" x11vnc -storepasswd "$VNC_PASSWORD" "$VNC_AUTH_FILE" >/dev/null 2>&1 || true
+unset VNC_PASSWORD
+[ -s "$VNC_AUTH_FILE" ] || { log "could not store the VNC password"; exit 1; }
+chmod 600 "$VNC_PASSWORD_FILE" "$VNC_AUTH_FILE"
 
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
@@ -55,9 +74,9 @@ while true; do
 done &
 
 "${HELPER[@]}" x11vnc -display "$DISPLAY" -localhost -rfbport "$VNC_PORT" \
-  -forever -shared -nopw -noxdamage -quiet &
+  -rfbauth "$VNC_AUTH_FILE" -forever -shared -noxdamage -quiet &
 
-python -m jobrescue --server &
+JOBRESCUE_VNC_PASSWORD_FILE="$VNC_PASSWORD_FILE" python -m jobrescue --server &
 APP=$!
 
 STOPPING=0

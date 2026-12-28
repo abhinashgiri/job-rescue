@@ -9,16 +9,19 @@ accepted. The stream itself (screen contents, typed keys) is never logged.
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
 
 from . import config
+
+log = logging.getLogger(__name__)
 
 VIEWER_HTML = Path(__file__).resolve().parent / "static" / "browser-view" / "viewer.html"
 
@@ -102,6 +105,17 @@ def viewer(request: Request) -> Response:
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
+@router.get("/browser/credentials", include_in_schema=False)
+def credentials(request: Request) -> Response:
+    """The VNC password for the viewer. Pages opened in the agent's own browser have no
+    session, so they cannot get it and the VNC port stays shut for them."""
+    if not config.server_mode():
+        raise HTTPException(404, "Not found.")
+    if not _has_session(request):
+        raise HTTPException(401, "Log in first.")
+    return JSONResponse({"password": config.vnc_password()}, headers={"Cache-Control": "no-store"})
+
+
 # --- the bridge -------------------------------------------------------------
 
 
@@ -118,6 +132,11 @@ async def bridge(ws: WebSocket) -> None:
     _current = replaced
     try:
         await ws.accept(subprotocol=SUBPROTOCOL if SUBPROTOCOL in ws.scope.get("subprotocols", []) else None)
+        if config.vnc_password_configured() and not config.vnc_password():
+            # The setup is broken, so nothing says the VNC server is protected: stay shut.
+            log.error("the VNC password file cannot be read; the browser view stays closed")
+            await _close_ws(ws, UNREACHABLE, "The browser screen is not set up correctly.")
+            return
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(*config.vnc_address(), limit=CHUNK), CONNECT_TIMEOUT

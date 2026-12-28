@@ -1,8 +1,9 @@
 # Job Rescue: architecture and module contract
 
-Job Rescue is a local, single-user web app. It runs on the user's own computer at
+Job Rescue is a local, single-user web app. By default it runs on the user's own computer at
 `http://127.0.0.1:8787`, keeps everything in `~/.jobrescue/`, and calls the Claude API
-with the user's own credentials. Nothing is hosted.
+with the user's own credentials. The same code can also run as a hosted single-user app:
+see "Server mode".
 
 Flow: the user saves a profile and one resume per **track** (a role they are hunting,
 e.g. "Backend", "Platform / SRE"). A **search** pulls open roles from public job-board
@@ -290,11 +291,12 @@ Environment (set by whoever deploys; the app never stores or prints them):
 | `PORT` | port to bind on 0.0.0.0 (default 8787) |
 | `JOBRESCUE_HOME` | data dir; point it at a persistent volume (`/data` in the image) |
 | `JOBRESCUE_VNC_PORT` | loopback port of the VNC server showing the agent's browser (default 5900) |
+| `JOBRESCUE_VNC_PASSWORD_FILE` | file with the VNC server's password; set for the app by `deploy/entrypoint.sh`, not by whoever deploys |
 | `JOBRESCUE_BROWSER_VIEW=0` | turns the browser view off |
 | `JOBRESCUE_CHROMIUM_NO_SANDBOX=1` | launch Chromium with `--no-sandbox` (needed in most containers; set by the image) |
 
 `config.py` exposes these: `server_mode()`, `server_password()`, `public_hosts()`,
-`vnc_address()`, `browser_view_enabled()`. `config.base_url()` stays the INTERNAL
+`vnc_address()`, `vnc_password()`, `browser_view_enabled()`. `config.base_url()` stays the INTERNAL
 address `http://127.0.0.1:{PORT}` in server mode: it is what the agent's own browser
 (inside the container) uses for the practice board.
 
@@ -308,14 +310,17 @@ address `http://127.0.0.1:{PORT}` in server mode: it is what the agent's own bro
   (`X-Forwarded-Proto: https`) or the host is not loopback. Failed logins are rate limited
   per client address AND globally (5 failures -> lockout that doubles from 30 s up to
   15 min; `429` with `Retry-After`). Sessions die on restart; that is fine.
-  `POST /api/logout` clears it. `GET /api/session` -> `{server_mode, authenticated}`
-  (always reachable). The password is never logged or echoed.
+  `POST /api/logout` needs a session, ends it, and closes every open event stream (a
+  stream was let in by a session; other sessions simply reconnect).
+  `GET /api/session` -> `{server_mode, authenticated}` (always reachable); with a valid
+  session it sends the cookie again, so the browser's copy slides along with the server's. The password is never logged or echoed.
 - Without a valid session, in server mode, only these are reachable: `GET /api/session`,
   `POST /api/login`, `GET /api/health` (reduced to `{ok, version, server_mode}`), the
   login page and the static assets it needs (the SPA shell and its JS/CSS are fine to
   serve; they hold no data), and `/demo/*` when BOTH the Host header is a loopback name
-  AND the TCP peer is loopback (that is the agent's browser inside the container; the
-  hosting proxy always sends the public Host). Everything else: `401 {"detail": ...}`
+  AND the TCP peer is loopback AND the request carries no forwarding header (`Forwarded`,
+  `X-Forwarded-*`, `X-Real-IP`). That is the agent's browser inside the container; a proxy
+  on the same machine is a loopback peer too and may rewrite Host, but it adds such headers. Everything else: `401 {"detail": ...}`
   for `/api`, `/files`, `/browser`; pages redirect to `/`.
 - The `X-JobRescue: 1` rule on non-GET `/api` requests stays (it is the CSRF defence
   together with `SameSite=Strict`); `POST /api/login` needs it too.
@@ -323,18 +328,26 @@ address `http://127.0.0.1:{PORT}` in server mode: it is what the agent's own bro
   peer is a private/loopback address (a hosting proxy), else the TCP peer.
 - Responses add `Strict-Transport-Security: max-age=31536000` when the request came
   over https, and `Cache-Control: no-store` on everything under `/api`, `/files`,
-  `/browser/ws`.
+  `/browser/ws` and `/browser/credentials`.
 - `GET /api/health` (authenticated) adds `server_mode: bool` and `browser_view: bool`.
 - `__main__`: `--server` (or the env var) binds 0.0.0.0:`$PORT`, never opens a local
-  browser tab, passes `proxy_headers=True`/`forwarded_allow_ips="*"` to uvicorn, and exits
-  with a clear message if the password is missing or too short. Local mode never binds
+  browser tab, and exits with a clear message if the password is missing or too short. It
+  passes `proxy_headers=False` to uvicorn on purpose: uvicorn would replace the TCP peer
+  with an `X-Forwarded-For` entry the client wrote, so a client could pose as loopback or
+  dodge the login limit. `api/session.py` reads the forwarding headers itself. Local mode never binds
   anything but 127.0.0.1, whatever the environment says, unless server mode is on.
 
 ### Browser view (owner: BROWSER-VIEW)
 
 In the container the agent's Chromium runs headed on a virtual display (Xvfb) with a
-small window manager, and `x11vnc` serves that display on 127.0.0.1:5900 with no VNC
-password (it is unreachable from outside; the app is the only way in).
+small window manager, and `x11vnc` serves that display on 127.0.0.1:5900.
+
+Loopback is not enough protection, because the agent's own Chromium is on that loopback
+too: x11vnc accepts WebSocket handshakes on its port, so a hostile job page could connect
+to it. `deploy/entrypoint.sh` therefore makes a random 8-character VNC password on every
+start (`/tmp/jobrescue-run/vnc-password`, readable only by the `app` user), starts x11vnc
+with `-rfbauth`, and tells only the app where the file is. The logged-in viewer gets the
+password from `/browser/credentials`; pages in the agent's browser have no session.
 
 - `jobrescue/browserview.py`: `router` with
   - `GET /browser/` : a minimal viewer page (vendored noVNC ES modules under
@@ -342,20 +355,27 @@ password (it is unreachable from outside; the app is the only way in).
     fit, forwards keyboard and mouse, and shows a plain message when the view is off or
     the display is not running. It is meant to be embedded in an `<iframe>` by the UI and
     also opened on its own.
+  - `GET /browser/credentials` -> `{"password": str}` : the VNC password for the viewer,
+    empty when none is configured. Server mode and a valid session only (404 in local
+    mode), `Cache-Control: no-store`, never logged. The viewer asks for it right before
+    every connect and does not keep it.
   - `WS /browser/ws` : a binary WebSocket <-> TCP bridge to `config.vnc_address()`.
     It must check, before accepting: server mode and `browser_view_enabled()`, a valid
     session (same cookie; SERVER-AUTH exposes `session.is_valid(token) -> bool` and
     `session.COOKIE_NAME`), and that the `Origin` header's host equals the request's Host
     (cross-site WebSocket hijacking defence). One viewer at a time is fine (a second
     connection replaces the first). Close codes: 1008 for refused, 1011 when the VNC
-    server is not reachable.
+    server is not reachable or its password file is configured but unreadable (a broken
+    setup stays shut), 4000 for a viewer that was replaced, which must not reconnect by
+    itself or two tabs would fight over the view.
   - `status() -> {"enabled": bool, "running": bool}` (running = a TCP connect to the
     VNC address succeeds), used by health.
 - `PlaywrightSession`: when `JOBRESCUE_CHROMIUM_NO_SANDBOX=1`, pass
   `chromium_sandbox=False` / `args=["--no-sandbox"]`. Nothing else changes: still headed,
   still no stealth. In server mode `bring_to_front` is a no-op-safe call.
 - `deploy/Dockerfile`, `deploy/entrypoint.sh`, `deploy/README.md` (how to run the image
-  locally and on a host with a volume), `.dockerignore`.
+  locally and on a host with a volume), `.dockerignore`. The Dockerfile has no `VOLUME`
+  line, because some hosts (Railway among them) refuse to build one that does.
 
 ### UI in server mode (owner: FRONTEND)
 

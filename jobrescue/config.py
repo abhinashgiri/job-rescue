@@ -14,7 +14,7 @@ from typing import Optional
 from .models import Filters, Profile, Settings
 
 APP_NAME = "Job Rescue"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 DEFAULT_PORT = 8787
 KEYRING_SERVICE = "jobrescue"
 API_KEY_SECRET = "anthropic_api_key"
@@ -94,6 +94,22 @@ def vnc_address() -> tuple[str, int]:
     except ValueError:
         port = 5900
     return ("127.0.0.1", port)
+
+
+def vnc_password_configured() -> bool:
+    return bool(os.environ.get("JOBRESCUE_VNC_PASSWORD_FILE"))
+
+
+def vnc_password() -> str:
+    """The VNC server's password for this container start (deploy/entrypoint.sh writes the
+    file); empty when no file is configured or it cannot be read."""
+    path = os.environ.get("JOBRESCUE_VNC_PASSWORD_FILE")
+    if not path:
+        return ""
+    try:
+        return Path(path).read_text("utf-8").strip()
+    except (OSError, ValueError):
+        return ""
 
 
 def browser_view_enabled() -> bool:

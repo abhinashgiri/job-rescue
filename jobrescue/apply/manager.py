@@ -20,7 +20,7 @@ _WAIT_STATUS = {"answer": "needs_answer", "action": "needs_action", "submit": "r
 _STATUS_TEXT = {
     "running": "Working on the form",
     "needs_answer": "Waiting for your answer",
-    "needs_action": "Waiting for you in the browser window",
+    "needs_action": "Waiting for you in the browser",
     "ready_to_submit": "Ready for your review",
     "submitting": "Submitting",
     "submitted": "Submitted",

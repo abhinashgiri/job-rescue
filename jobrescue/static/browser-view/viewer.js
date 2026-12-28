@@ -48,22 +48,48 @@ function dropConnection() {
   screenBox.replaceChildren();
 }
 
-function connect() {
+// Asked for anew on every connect and never kept here: it changes when the server restarts.
+async function vncCredentials() {
+  const response = await fetch("/browser/credentials", { credentials: "same-origin", cache: "no-store" });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const { password } = await response.json();
+  return password ? { password } : undefined;
+}
+
+async function connect() {
   dropConnection();
   const mine = attempt;
+  let credentials;
+  try {
+    credentials = await vncCredentials();
+  } catch {
+    if (mine === attempt) closed(0); // logged out or no network: closed() finds out which
+    return;
+  }
+  if (mine !== attempt) return;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${scheme}://${location.host}/browser/ws`, ["binary"]);
   // Registered before noVNC attaches, because noVNC does not pass the close code on.
   socket.addEventListener("close", (event) => {
     if (mine === attempt) closed(event.code);
   });
-  rfb = new RFB(screenBox, socket, { shared: true });
+  rfb = new RFB(screenBox, socket, { shared: true, credentials });
   rfb.scaleViewport = true;
   rfb.resizeSession = false;
   rfb.addEventListener("connect", () => {
     if (mine !== attempt) return;
     delay = FIRST_DELAY;
     show(TEXT.connected, "connected");
+  });
+  rfb.addEventListener("credentialsrequired", async (event) => {
+    let answer;
+    try {
+      answer = await vncCredentials();
+    } catch {
+      answer = undefined;
+    }
+    // With no password to give, an empty one fails and the usual reconnect follows.
+    if (mine === attempt) event.target.sendCredentials(answer || { password: "" });
   });
 }
 

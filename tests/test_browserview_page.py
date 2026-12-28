@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 import jobrescue.api
-from jobrescue import browserview
+from jobrescue import browserview, config
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "jobrescue" / "static"
@@ -55,6 +55,35 @@ def test_no_page_in_local_mode(client):
     assert client.get("/browser").status_code == 404
 
 
+def test_vnc_password_file(monkeypatch, tmp_path):
+    assert config.vnc_password() == "" and not config.vnc_password_configured()
+    path = tmp_path / "vnc-password"
+    monkeypatch.setenv("JOBRESCUE_VNC_PASSWORD_FILE", str(path))
+    assert config.vnc_password() == "" and config.vnc_password_configured()
+    path.write_text("Abcd1234\n")
+    assert config.vnc_password() == "Abcd1234"
+    path.write_bytes(b"\xff\xfe")
+    assert config.vnc_password() == ""
+
+
+def test_credentials(client, monkeypatch, tmp_path, caplog):
+    caplog.set_level("DEBUG")
+    path = tmp_path / "vnc-password"
+    path.write_text("Abcd1234\n")
+    monkeypatch.setenv("JOBRESCUE_VNC_PASSWORD_FILE", str(path))
+    client.login()
+    assert client.get("/browser/credentials").status_code == 404  # local mode
+    monkeypatch.setenv("JOBRESCUE_MODE", "server")
+    reply = client.get("/browser/credentials")
+    assert reply.status_code == 200 and reply.json() == {"password": "Abcd1234"}
+    assert reply.headers["cache-control"] == "no-store"
+    monkeypatch.delenv("JOBRESCUE_VNC_PASSWORD_FILE")
+    assert client.get("/browser/credentials").json() == {"password": ""}
+    client.cookies.clear()
+    refused = client.get("/browser/credentials")
+    assert refused.status_code == 401 and "Abcd1234" not in refused.text + caplog.text
+
+
 def test_assets_exist_and_stay_on_this_server():
     assert (NOVNC / "core" / "rfb.js").is_file() and (NOVNC / "LICENSE.txt").is_file()
     script = (VIEWER / "viewer.js").read_text("utf-8")
@@ -79,8 +108,9 @@ def test_viewer_js_parses():
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="bash is not installed")
-def test_entrypoint_parses_and_keeps_vnc_on_loopback():
+def test_entrypoint_parses_and_keeps_vnc_shut():
     script = ROOT / "deploy" / "entrypoint.sh"
     result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert "-localhost" in script.read_text("utf-8")
+    code = re.sub(r"^\s*#.*$", "", script.read_text("utf-8"), flags=re.MULTILINE)
+    assert "-localhost" in code and '-rfbauth "$VNC_AUTH_FILE"' in code and "-nopw" not in code

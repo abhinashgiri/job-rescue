@@ -145,10 +145,10 @@ class PlaywrightSession:
                 raise BrowserError(INSTALL_HELP) from None
             if "ProcessSingleton" in text or "already in use" in text:
                 raise BrowserError(
-                    "The Job Rescue browser is already open. Close that window and try again."
+                    "The Job Rescue browser is already open. Close it and try again."
                 ) from None
             if "XServer" in text or "X server" in text or "DISPLAY" in text:
-                raise BrowserError("Job Rescue needs a desktop screen to show the browser window.") from None
+                raise BrowserError("Job Rescue needs a desktop screen to show the browser.") from None
             raise BrowserError(f"The browser could not start: {_first_line(exc)}") from None
         self._context.set_default_timeout(ACTION_TIMEOUT_MS)
         pages = list(self._context.pages)
@@ -194,11 +194,11 @@ class PlaywrightSession:
 
     def _current(self) -> Any:
         if self._context is None or self._page is None:
-            raise BrowserClosed("The browser window was closed.")
+            raise BrowserClosed("The browser was closed.")
         if self._page.is_closed():
             alive = [p for p in self._context.pages if not p.is_closed()]
             if not alive:
-                raise BrowserClosed("The browser window was closed.")
+                raise BrowserClosed("The browser was closed.")
             self._page = alive[-1]
         return self._page
 
@@ -210,7 +210,7 @@ class PlaywrightSession:
         if "has been closed" in text or "Target closed" in text or "Browser closed" in text:
             alive = self._context is not None and any(not p.is_closed() for p in self._context.pages)
             if not alive:
-                raise BrowserClosed("The browser window was closed.") from None
+                raise BrowserClosed("The browser was closed.") from None
         if "intercepts pointer events" in text:
             raise BrowserError(
                 f"{what}: another element covers it, probably a banner, a menu or a pop-up. Close that first."

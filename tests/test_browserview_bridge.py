@@ -272,6 +272,22 @@ def test_1011_when_nothing_listens(client, vnc):
     assert closed.value.code == 1011
 
 
+@pytest.mark.parametrize("content", [None, "", "\n"])
+def test_1011_when_the_vnc_password_cannot_be_read(client, vnc, monkeypatch, tmp_path, content):
+    path = tmp_path / "vnc-password"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setenv("JOBRESCUE_VNC_PASSWORD_FILE", str(path))
+    with connect(client) as ws, pytest.raises(WebSocketDisconnect) as closed:
+        ws.receive_bytes()
+    assert closed.value.code == 1011
+    assert vnc.nobody_connected()
+    path.write_text("Abcd1234\n")
+    with connect(client) as ws:
+        vnc.accept().sendall(b"RFB")
+        assert ws.receive_bytes() == b"RFB"
+
+
 # --- status -----------------------------------------------------------------
 
 

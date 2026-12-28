@@ -292,7 +292,7 @@ def inbox(emails: list[dict[str, str]]) -> str:
     else:
         items = (
             "<p>No messages yet. A code appears here after you create an account on the practice board. "
-            "Open this page in the same browser window as the application.</p>"
+            "Open this page in the same browser as the application.</p>"
         )
     return layout("Practice inbox", f"<h1>Practice inbox</h1>{items}")
 
