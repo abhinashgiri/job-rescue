@@ -2,7 +2,7 @@
 import {
   html, useApp, useLoad, useEffect, useRef, useState, PageHead, Loaded, Empty, ActionButton, ConfirmButton, TextField, TextArea,
 } from '../ui.js';
-import { formatDate } from '../format.js';
+import { formatDate, browserWords } from '../format.js';
 
 function AnswerItem({ item, onChange }) {
   const { api } = useApp();
@@ -63,13 +63,14 @@ function Password({ account }) {
 }
 
 export function Accounts() {
-  const { api } = useApp();
+  const { api, serverMode } = useApp();
+  const words = browserWords({ serverMode });
   const accounts = useLoad(() => api.accounts(), [], { topics: ['application'] });
-  return html`<div class="page"><${PageHead} title="Accounts">Employer sites where Claude created an account for you. The passwords are stored on this computer and are never sent to Claude.<//>
+  return html`<div class="page"><${PageHead} title="Accounts">Employer sites where Claude created an account for you. The passwords are stored ${words.stored} and are never sent to Claude.<//>
     <${Loaded} from=${accounts}>${(list) => (list.length ? html`<div class="tablewrap" tabindex="0" role="region" aria-label="Accounts"><table>
       <thead><tr><th scope="col">Site</th><th scope="col">Email</th><th scope="col">Created</th><th scope="col">Password</th><th><span class="sr">Forget</span></th></tr></thead>
       <tbody>${list.map((a) => html`<tr key=${a.id}><th scope="row">${a.host}</th><td>${a.email}</td><td>${formatDate(a.created_at)}</td><td><${Password} account=${a} /></td>
         <td><${ConfirmButton} label=${`Forget ${a.host}`} confirm="Forget account and password" done="Account forgotten" onAct=${async () => { await api.deleteAccount(a.id); await accounts.reload(); }}>Forget<//></td></tr>`)}</tbody></table></div>
-      <p class="muted">Forgetting removes the record and password from this computer. The account on the employer’s site stays open.</p>`
+      <p class="muted">Forgetting removes the record and password ${words.removed}. The account on the employer’s site stays open.</p>`
       : html`<${Empty} title="No accounts yet"><p>If an employer’s site needs an account, Claude creates one and it shows here.</p><//>`)}<//></div>`;
 }

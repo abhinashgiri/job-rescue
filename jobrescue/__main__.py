@@ -1,4 +1,7 @@
-"""`python -m jobrescue [--port N] [--no-open]`: serve the app on this computer only."""
+"""`python -m jobrescue [--port N] [--no-open]`: serve the app on this computer only.
+
+`--server` (or JOBRESCUE_MODE=server) serves it to other machines instead, behind a login.
+"""
 
 from __future__ import annotations
 
@@ -6,13 +9,16 @@ import argparse
 import logging
 import os
 import socket
+import sys
 import webbrowser
+from typing import Any
 
 import uvicorn
 
 from . import config
 
 HOST = "127.0.0.1"
+SERVER_HOST = "0.0.0.0"
 
 
 class _Server(uvicorn.Server):
@@ -41,9 +47,30 @@ def _port(value: str) -> int:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m jobrescue", description="Run Job Rescue on this computer.")
-    parser.add_argument("--port", type=_port, default=config.DEFAULT_PORT)
+    parser.add_argument("--port", type=_port, help=f"default {config.DEFAULT_PORT}; in server mode $PORT")
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
-    return parser.parse_args(argv)
+    parser.add_argument("--server", action="store_true", help="hosted mode: listen on all addresses, ask for a login")
+    args = parser.parse_args(argv)
+    args.server = args.server or config.server_mode()
+    if args.port is None:
+        # A stray $PORT must not move the local app, so it counts in server mode only.
+        value = (os.environ.get("PORT") if args.server else None) or str(config.DEFAULT_PORT)
+        try:
+            args.port = _port(value)
+        except (ValueError, argparse.ArgumentTypeError):
+            parser.error("the PORT environment variable must be a number between 1 and 65535")
+    return args
+
+
+def server_password_problem() -> str | None:
+    """Why server mode may not start, or None. Never contains the password."""
+    length = len(config.server_password())
+    if length >= config.MIN_SERVER_PASSWORD_LENGTH:
+        return None
+    return (
+        f"Server mode needs a login password, and JOBRESCUE_PASSWORD is {'too short' if length else 'not set'}.\n"
+        f"Set JOBRESCUE_PASSWORD to at least {config.MIN_SERVER_PASSWORD_LENGTH} characters and start again."
+    )
 
 
 CREDENTIALS = {
@@ -69,26 +96,56 @@ def banner(url: str) -> str:
     return "\n".join(lines)
 
 
+def server_banner(port: int) -> str:
+    hosts = config.public_hosts()
+    lines = [
+        f"{config.APP_NAME} {config.VERSION} (server mode, login required)",
+        f"  Listening on:      {SERVER_HOST}:{port}",
+        f"  Answers for:       {', '.join(hosts) if hosts else 'loopback names only'}",
+        f"  Your data:         {config.data_dir()}",
+        f"  Claude credential: {CREDENTIALS[config.credential_source()]}",
+    ]
+    if not hosts:
+        lines.append(
+            "  WARNING: no public host name is set, so only localhost and 127.0.0.1 work.\n"
+            "           Set JOBRESCUE_PUBLIC_HOST to the name people open, e.g. jobs.example.com."
+        )
+    return "\n".join(lines)
+
+
+def uvicorn_options(server: bool, port: int) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "host": SERVER_HOST if server else HOST,
+        "port": port,
+        "log_level": "warning",
+        # A stuck connection must not block Ctrl+C.
+        "timeout_graceful_shutdown": 2,
+    }
+    if server:
+        # uvicorn would replace the TCP peer with the first X-Forwarded-For entry, which the
+        # client writes itself: "127.0.0.1" there would pass for the agent's own browser, and
+        # a new value per try would dodge the login limit. api/session.py reads the headers.
+        options["proxy_headers"] = False
+    return options
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    if args.server:
+        os.environ["JOBRESCUE_MODE"] = "server"
+        problem = server_password_problem()
+        if problem:
+            print(problem, file=sys.stderr, flush=True)
+            sys.exit(2)
     url = f"http://{HOST}:{args.port}"
     os.environ["JOBRESCUE_BASE_URL"] = url
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
     from .app import create_app
 
-    print(banner(url), flush=True)
-    server = _Server(
-        uvicorn.Config(
-            create_app(),
-            host=HOST,
-            port=args.port,
-            log_level="warning",
-            # A stuck connection must not block Ctrl+C.
-            timeout_graceful_shutdown=2,
-        )
-    )
-    server.open_url = "" if args.no_open else url
+    print(server_banner(args.port) if args.server else banner(url), flush=True)
+    server = _Server(uvicorn.Config(create_app(), **uvicorn_options(args.server, args.port)))
+    server.open_url = "" if args.no_open or args.server else url
     try:
         server.run()
     except KeyboardInterrupt:

@@ -6,9 +6,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from .. import config, repo
+from . import session
 
 router = APIRouter()
 
@@ -37,8 +38,20 @@ def playwright_ready() -> bool:
         return False
 
 
+def _browser_view() -> bool:
+    try:
+        from .. import browserview
+
+        return bool(browserview.status()["enabled"])
+    except Exception:
+        return False
+
+
 @router.get("/health")
-def health() -> dict[str, Any]:
+def health(request: Request) -> dict[str, Any]:
+    server = config.server_mode()
+    if server and not session.is_valid(request.cookies.get(session.COOKIE_NAME)):
+        return {"ok": True, "version": config.VERSION, "server_mode": True}
     source = config.credential_source()
     return {
         "ok": True,
@@ -49,4 +62,6 @@ def health() -> dict[str, Any]:
         "has_profile": config.get_profile().is_minimal(),
         "tracks": len(repo.list_tracks()),
         "playwright_ready": playwright_ready(),
+        "server_mode": server,
+        "browser_view": _browser_view(),
     }

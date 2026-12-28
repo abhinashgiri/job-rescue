@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional, Protocol
@@ -89,6 +90,23 @@ def _first_line(exc: BaseException) -> str:
     return text.splitlines()[0][:200] if text else type(exc).__name__
 
 
+def _server_launch_options() -> dict[str, Any]:
+    """Extra launch arguments for a container; empty for the local app."""
+    options: dict[str, Any] = {}
+    args: list[str] = []
+    if os.environ.get("JOBRESCUE_CHROMIUM_NO_SANDBOX") == "1":
+        # Containers usually withhold the kernel features Chromium's sandbox needs.
+        options["chromium_sandbox"] = False
+        args.append("--no-sandbox")
+    if config.server_mode():
+        # Fill the virtual display (deploy/entrypoint.sh); the page follows the window size.
+        options["no_viewport"] = True
+        args += ["--start-maximized", "--window-position=0,0", "--window-size=1280,900"]
+    if args:
+        options["args"] = args
+    return options
+
+
 class PlaywrightSession:
     def __init__(self, *, quiet_ms: int = 350, settle_cap_ms: int = 2_500) -> None:
         self._quiet_ms = quiet_ms
@@ -119,6 +137,7 @@ class PlaywrightSession:
                 user_data_dir=config.browser_profile_dir(),
                 headless=False,
                 accept_downloads=False,
+                **_server_launch_options(),
             )
         except Exception as exc:
             text = str(exc)

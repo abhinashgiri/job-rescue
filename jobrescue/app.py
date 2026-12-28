@@ -86,6 +86,15 @@ def _mount_demo(app: FastAPI) -> None:
         log.warning("practice job board not available", exc_info=True)
 
 
+def _mount_browser_view(app: FastAPI) -> None:
+    try:
+        from .browserview import router
+
+        app.include_router(router)
+    except Exception:
+        log.warning("browser view not available", exc_info=True)
+
+
 def create_app() -> FastAPI:
     # The interactive docs load scripts from a CDN, so they stay off.
     app = FastAPI(
@@ -96,5 +105,6 @@ def create_app() -> FastAPI:
     errors.install(app)
     app.include_router(build_router())
     _mount_demo(app)
+    _mount_browser_view(app)
     app.include_router(files.router)  # last: it ends in a catch-all
     return app

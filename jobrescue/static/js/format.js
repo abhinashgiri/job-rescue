@@ -113,7 +113,47 @@ const CREDENTIALS = {
   environment: 'Using ANTHROPIC_API_KEY from your environment.',
   profile: 'Using your `ant auth login` sign-in.',
 };
-export const credentialText = (source) => CREDENTIALS[source] || 'No Claude key or sign-in was found yet.';
+const SERVER_CREDENTIALS = {
+  saved: 'A key is saved on the server.',
+  environment: 'Using the ANTHROPIC_API_KEY set on the server.',
+  profile: 'Using a Claude sign-in found on the server.',
+};
+export const credentialText = (source, serverMode = false) => (serverMode
+  ? SERVER_CREDENTIALS[source] || 'No Claude key was found yet.'
+  : CREDENTIALS[source] || 'No Claude key or sign-in was found yet.');
+
+/** The agent's browser is a window on your screen, or, on a server, a view inside this page. */
+const LOCAL_WORDS = {
+  setup: 'in a browser window you can watch',
+  apply: 'Claude opens a browser window and uses',
+  action: 'Do this in the browser window',
+  check: 'Check the browser window before you submit.',
+  proceed: 'I’ve done it, continue',
+  stored: 'on this computer',
+  removed: 'from this computer',
+};
+const SERVER_WORDS = {
+  setup: 'in a browser on the server, which you can watch in the browser view',
+  apply: 'Claude works in the browser view and uses',
+  action: 'Do this in the browser view below, then press Continue',
+  check: 'Check the browser view below before you submit.',
+  proceed: 'Continue',
+  stored: 'on the server',
+  removed: 'from the server',
+};
+const VIEW_OFF_WORDS = {
+  ...SERVER_WORDS,
+  setup: 'in a browser on the server',
+  apply: 'Claude opens a browser on the server and uses',
+  action: 'This step needs you in the browser',
+  check: 'The browser view is off, so you cannot check the form yourself.',
+  proceed: 'Continue anyway',
+};
+export const VIEW_OFF_TEXT = 'The browser view is off on this server, so steps that need you in the browser cannot be done here.';
+export function browserWords({ serverMode = false, browserView = true } = {}) {
+  if (!serverMode) return LOCAL_WORDS;
+  return browserView ? SERVER_WORDS : VIEW_OFF_WORDS;
+}
 
 const SOURCES = {
   profile: 'Your profile', resume: 'Your resume', answer_bank: 'Saved answer', user: 'You, just now',

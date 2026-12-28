@@ -231,3 +231,200 @@ test('server errors show as a message', { skip }, async () => {
   await click('Search now');
   assert.match($('.toast.error').textContent, /No stub for POST \/search\/run/);
 });
+
+// --- server mode: the same page, mounted again behind the login -------------------------
+
+const PASSWORD = 'correct-horse-battery-staple-test';
+const session = { server_mode: true, authenticated: false };
+let expired = false; // every data call answers 401
+let loginReply = null;
+let streams = 0;
+const live = { id: 9, status: 'running', pending: null };
+const setApplication = (patch) => { Object.assign(live, patch); db['GET /applications/9'] = { ...application, ...live }; db['GET /applications'] = [db['GET /applications/9']]; };
+const refetch = async () => { globalThis.EventSource.last.on.application({ data: '{"id":9}' }); await wait(400); };
+const submitPassword = async () => {
+  type($('.login input'), PASSWORD);
+  $('.login form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await wait(150);
+};
+const onlyLogin = () => {
+  assert.ok($('.login input[type=password]'));
+  assert.equal($('.top') || $('.side') || $('iframe'), null);
+  assert.equal(text().includes(EVIL), false);
+};
+
+async function mountServer() {
+  const { render } = await import('../../jobrescue/static/vendor/preact-htm.js');
+  const local = globalThis.fetch;
+  render(null, $('#app'));
+  const Local = globalThis.EventSource;
+  globalThis.EventSource = class extends Local { constructor(url) { super(url); streams += 1; Local.last = this; } static get last() { return Local.last; } close() { this.closed = true; } };
+  globalThis.fetch = async (url, init) => {
+    const path = url.replace('/api', '');
+    const answer = (status, body = {}, headers = {}) => { calls.push({ key: `${init.method} ${path}`, url, ...init }); return new Response(JSON.stringify(body), { status, headers }); };
+    if (path === '/session') return answer(200, session);
+    if (path === '/login') { const [status, headers] = loginReply; session.authenticated = status === 200; return answer(status, {}, headers); }
+    if (path === '/logout') { session.authenticated = false; return answer(200); }
+    if (expired || !session.authenticated) { session.authenticated = false; return answer(401, { detail: 'Not logged in.' }); }
+    return local(url, init);
+  };
+  calls.length = 0;
+  dom.window.location.hash = '#/applications/9';
+  await import('../../jobrescue/static/app.js?server');
+  await wait(150);
+}
+
+test('server mode, not logged in: only the login screen, no data calls, no live stream', { skip }, async () => {
+  db['GET /health'] = { ...db['GET /health'], server_mode: true, browser_view: true };
+  setApplication({});
+  assert.equal($('.hosted') || $('.logout'), null, 'local mode shows no server controls');
+  await mountServer();
+  onlyLogin();
+  const input = $('.login input');
+  assert.equal(input.getAttribute('autocomplete'), 'current-password');
+  assert.equal(input.labels[0].textContent, 'Password');
+  assert.equal(dom.window.document.activeElement, input);
+  assert.deepEqual(calls.map((c) => c.key), ['GET /session']);
+  assert.equal(streams, 0);
+});
+
+test('a wrong password says so and clears the field; a lockout disables the button until it ends', { skip }, async () => {
+  loginReply = [401];
+  await submitPassword();
+  assert.equal($('.login [role=alert]').textContent, 'Wrong password.');
+  assert.equal($('.login input').value, '');
+  loginReply = [429, { 'Retry-After': '1' }];
+  await submitPassword();
+  assert.match(text(), /Too many attempts\. Try again in 1 second\./);
+  assert.equal(button('Log in').disabled, true);
+  calls.length = 0;
+  await submitPassword(); // Enter in the field must not get past the lock
+  assert.equal(calls.length, 0);
+  await wait(1500);
+  assert.equal(button('Log in').disabled, false);
+  assert.doesNotMatch(text(), /Too many attempts/);
+  assert.equal(streams, 0);
+});
+
+test('a login the browser did not keep is explained', { skip }, async () => {
+  loginReply = [200];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { const r = await real(url, init); if (url === '/api/login') session.authenticated = false; return r; };
+  await submitPassword();
+  globalThis.fetch = real;
+  onlyLogin();
+  assert.match($('.login [role=alert]').textContent, /did not keep the login/);
+});
+
+test('logging in opens the app with the Hosted marker and Log out, and keeps no password', { skip }, async () => {
+  loginReply = [200];
+  await submitPassword();
+  assert.equal($('.login'), null);
+  assert.equal($('.hosted').textContent, 'Hosted');
+  assert.match($('.hosted').title, /runs on a server/);
+  assert.equal($('.dryrun').textContent, 'DRY RUN');
+  assert.ok(button('Log out'));
+  assert.equal(streams, 1);
+  assert.equal(dom.window.document.documentElement.outerHTML.includes(PASSWORD), false);
+  assert.equal(JSON.stringify(dom.window.localStorage).includes(PASSWORD), false);
+});
+
+test('the browser view stays the same frame while an active application changes', { skip }, async () => {
+  const frame = $('iframe');
+  assert.equal(frame.getAttribute('src'), '/browser/');
+  assert.equal(frame.title, 'The browser Claude is using');
+  assert.equal($('.viewhead a').getAttribute('href'), '/browser/');
+  let removed = 0;
+  const watch = new dom.window.MutationObserver((list) => list.forEach((m) => m.removedNodes.forEach((n) => { if (n === frame || n.contains(frame)) removed += 1; })));
+  watch.observe($('#app'), { childList: true, subtree: true });
+  setApplication({ status: 'needs_action', pending: { ...application.pending, kind: 'action', prompt: 'Solve the CAPTCHA' } });
+  await refetch();
+  assert.equal($('#turn').textContent, 'Do this in the browser view below, then press Continue');
+  assert.equal($('.turn').nextElementSibling, $('.browserview'));
+  assert.ok(button('Continue'));
+  assert.doesNotMatch(text(), /browser window|Chromium window/);
+  for (const status of ['running', 'submitting', 'queued']) { setApplication({ status, pending: null, filled: [] }); await refetch(); assert.equal($('iframe'), frame, status); }
+  assert.match($('.browserview').textContent, /has not started/);
+  // the record cannot be read for a moment
+  delete db['GET /applications/9'];
+  await refetch();
+  assert.equal($('iframe'), frame, 'a failed refetch keeps the view');
+  setApplication({ status: 'ready_to_submit', pending: application.pending });
+  await refetch();
+  assert.equal($('iframe'), frame);
+  assert.equal(removed, 0);
+  watch.disconnect();
+  setApplication({ status: 'submitted', pending: null });
+  await refetch();
+  assert.equal($('iframe'), null);
+});
+
+test('with the browser view off, the app says what cannot be done', { skip }, async () => {
+  db['GET /health'] = { ...db['GET /health'], browser_view: false, playwright_ready: false };
+  setApplication({ status: 'needs_action', pending: { ...application.pending, kind: 'action', prompt: 'Solve the CAPTCHA' } });
+  await go('#/setup');
+  await click('Check again');
+  await go('#/applications/9');
+  assert.equal($('iframe'), null);
+  assert.match($('.viewoff').textContent, /browser view is off on this server, so steps that need you in the browser cannot be done here/);
+  assert.doesNotMatch(text(), /browser view below/);
+});
+
+test('server mode setup and links', { skip }, async () => {
+  await go('#/setup');
+  assert.doesNotMatch(text(), /playwright install|ant auth login|this computer|terminal/);
+  assert.match(text(), /here or under Settings, and it is stored on the server/);
+  assert.match(text(), /On a server, job sites block automated browsers more often than from a home connection/);
+  const old = db['GET /jobs/5'];
+  const posting = async (url) => { db['GET /jobs/5'] = { ...old, ats: 'demo', url }; await go('#/setup'); await go('#/jobs/5?view=all'); return $('.facts a')?.getAttribute('href'); };
+  assert.equal(await posting('http://127.0.0.1:8787/demo/jobs/backend'), '/demo/jobs/backend');
+  assert.match($('.facts').textContent, /View on the practice board \(not a real employer\)/);
+  assert.equal(await posting('http://127.0.0.1@evil.example/demo/x'), undefined);
+  assert.equal(await posting('http://127.0.0.1:5900/'), undefined);
+  noInjection();
+  await click('Apply');
+  assert.doesNotMatch(text(), /playwright install|browser window/);
+  db['GET /jobs/5'] = old;
+});
+
+test('a later 401 returns to login, drops what was loaded, and logging in works again', { skip }, async () => {
+  await go('#/profile');
+  type([...dom.window.document.querySelectorAll('input')].find((i) => i.value === 'Asha'), 'Unsaved');
+  await wait();
+  expired = true;
+  await go('#/answers');
+  onlyLogin();
+  assert.match(text(), /Please log in again\./);
+  assert.ok(globalThis.EventSource.last.closed);
+  calls.length = 0;
+  await wait(300);
+  assert.equal(calls.length, 0);
+  expired = false;
+  await submitPassword();
+  assert.equal($('.login'), null);
+  await go('#/profile');
+  assert.equal([...dom.window.document.querySelectorAll('input')].some((i) => i.value === 'Unsaved'), false);
+});
+
+test('a dropped live stream finds out that the session ended', { skip }, async () => {
+  session.authenticated = false;
+  globalThis.EventSource.last.onerror();
+  await wait();
+  onlyLogin();
+  assert.match(text(), /Please log in again\./);
+  await submitPassword();
+});
+
+test('Log out warns about unsaved edits, then shows the login screen', { skip }, async () => {
+  await go('#/profile');
+  type([...dom.window.document.querySelectorAll('input')].find((i) => i.value === 'Asha'), 'Unsaved');
+  await wait();
+  calls.length = 0;
+  await click('Log out');
+  assert.equal(calls.some((c) => c.key === 'POST /logout'), false);
+  await click('Log out and lose unsaved changes');
+  assert.equal(calls.find((c) => c.key === 'POST /logout').headers['X-JobRescue'], '1');
+  onlyLogin();
+  assert.doesNotMatch(text(), /Please log in again/);
+  assert.ok(globalThis.EventSource.last.closed);
+});

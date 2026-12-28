@@ -16,6 +16,7 @@ from . import (
     jobs,
     profile,
     search,
+    session,
     settings,
     tracks,
 )
@@ -24,7 +25,7 @@ from . import (
 def build_router() -> APIRouter:
     api = APIRouter(prefix="/api")
     for module in (
-        health, settings, profile, tracks, filters, companies, search, jobs,
+        session, health, settings, profile, tracks, filters, companies, search, jobs,
         applications, answers, accounts, demo_submissions, events,
     ):  # fmt: skip
         api.include_router(module.router)

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser view - Job Rescue</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/browser-view/viewer.css">
+<script type="module" src="/browser-view/viewer.js"></script>
+</head>
+<body data-view="on">
+<header>
+  <p id="status" role="status" data-state="connecting">Connecting</p>
+  <button type="button" id="paste-toggle" aria-expanded="false" aria-controls="paste">Paste text</button>
+  <button type="button" id="reconnect">Reconnect</button>
+  <button type="button" id="fullscreen">Fullscreen</button>
+</header>
+<form id="paste" hidden>
+  <label for="paste-text">Text to type into the browser</label>
+  <textarea id="paste-text" rows="3" autocomplete="off" spellcheck="false" aria-describedby="paste-note"></textarea>
+  <p id="paste-note">Your clipboard is not shared with this browser. Click the field you want below first, then put the text here and press Send.</p>
+  <button type="submit">Send</button>
+</form>
+<main id="screen" aria-label="The browser Job Rescue is using"></main>
+<noscript>The browser view needs JavaScript.</noscript>
+</body>
+</html>

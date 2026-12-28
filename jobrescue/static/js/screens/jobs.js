@@ -3,9 +3,9 @@ import {
   TextField, SelectField, Command,
 } from '../ui.js';
 import {
-  formatPay, formatScore, formatAgo, formatNumber, statusInfo, applyModeInfo, phaseLabel, systemName, isActive,
+  formatPay, formatScore, formatAgo, formatNumber, statusInfo, applyModeInfo, phaseLabel, systemName, isActive, browserWords,
 } from '../format.js';
-import { safeUrl, hostOf } from '../url.js';
+import { safeUrl, linkUrl, linkSite } from '../url.js';
 import { trackReady } from '../state.js';
 
 const VIEWS = [['matches', 'Matches'], ['saved', 'Saved'], ['applied', 'Applied'], ['filtered', 'Filtered out'], ['hidden', 'Hidden'], ['all', 'All']];
@@ -80,7 +80,7 @@ function JobRow({ job, selected, href }) {
 }
 
 function ApplyPanel({ job, tracks, trackId, onClose }) {
-  const { api, health } = useApp();
+  const { api, health, serverMode, browserView } = useApp();
   const settings = useLoad(() => api.settings()); // read again now: the mode may have changed since the page opened
   const head = useRef(null);
   useEffect(() => { head.current?.focus(); }, []);
@@ -92,9 +92,9 @@ function ApplyPanel({ job, tracks, trackId, onClose }) {
       const blocked = !track ? 'Choose a role above first, so Claude knows which resume to use.'
         : !trackReady(track) ? 'This role has no resume yet.' : '';
       return html`<p class=${`mode ${mode.key}`}><strong>${mode.title}</strong>: ${mode.text}</p>
-        <p>${track && trackReady(track) ? `Claude opens a browser window and uses the resume “${track.resume_filename}”. ` : ''}${job.ats === 'demo' ? 'Accounts on the practice board are pretend ones.' : mode.key === 'dry' ? 'If the site requires an account, Claude asks you before creating a real one.' : 'If the site requires an account, Claude creates one with your profile email.'}</p>
+        <p>${track && trackReady(track) ? `${browserWords({ serverMode, browserView }).apply} the resume “${track.resume_filename}”. ` : ''}${job.ats === 'demo' ? 'Accounts on the practice board are pretend ones.' : mode.key === 'dry' ? 'If the site requires an account, Claude asks you before creating a real one.' : 'If the site requires an account, Claude creates one with your profile email.'}</p>
         ${job.application_id && html`<p class="note">You already have an application for this job. Applying again starts a new one.</p>`}
-        ${health && !health.playwright_ready && html`<div class="note"><p>The browser is not installed yet. Run this once in a terminal:</p><${Command} text="python -m playwright install chromium" /></div>`}
+        ${health && !health.playwright_ready && (serverMode ? html`<p class="note">The browser is not ready on the server. Check the server’s log.</p>` : html`<div class="note"><p>The browser is not installed yet. Run this once in a terminal:</p><${Command} text="python -m playwright install chromium" /></div>`)}
         ${blocked && html`<p class="note bad">${blocked} <a href="#/tracks">Open Roles and resumes</a></p>`}
         <div class="row"><${ActionButton} kind="primary" disabled=${Boolean(blocked)} busyText="Starting…" onAct=${async () => {
             const app = await api.apply(job.id, { track_id: Number(trackId), mode: s.apply_mode });
@@ -108,7 +108,7 @@ function ApplyPanel({ job, tracks, trackId, onClose }) {
 const Bullets = ({ title, items }) => (items?.length ? html`<div><h4>${title}</h4><ul>${items.map((x, i) => html`<li key=${i}>${x}</li>`)}</ul></div>` : null);
 
 function JobDetail({ id, tracks, onChanged, back }) {
-  const { api, toast } = useApp();
+  const { api, toast, serverMode } = useApp();
   const load = useLoad(() => api.job(id), [id], { topics: ['jobs', 'application'] });
   const [applying, setApplying] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -134,6 +134,7 @@ function JobDetail({ id, tracks, onChanged, back }) {
       const notes = job.filter_notes.filter((note) => !PINS.includes(note));
       const setState = (state) => async () => { load.setData(await api.setJobState(job.id, state)); onChanged(); };
       const active = isActive(job.application_status);
+      const posting = linkUrl(job.url, serverMode);
       return html`
       <h2 tabindex="-1" ref=${head}>${job.title}</h2>
       <p class="where">${job.company}${job.department ? `, ${job.department}` : ''}</p>
@@ -141,7 +142,7 @@ function JobDetail({ id, tracks, onChanged, back }) {
         <dt>Place</dt><dd>${job.location || 'Not listed'}${job.remote && !/remote/i.test(job.location) ? ' (remote)' : ''}</dd>
         <dt>Base pay</dt><dd>${formatPay(job.pay) || job.fit?.pay_mentioned || 'Not listed'}</dd>
         <dt>Posted</dt><dd>${formatAgo(job.posted_at) || 'Date not listed'}</dd>
-        <dt>Posting</dt><dd>${safeUrl(job.url) ? html`<${SafeLink} href=${job.url}>View on ${hostOf(job.url)}<//>` : 'No web address'}${job.ats === 'demo' ? ' (practice board, not a real employer)' : job.ats !== 'other' ? ` (${systemName(job.ats)})` : ''}</dd>
+        <dt>Posting</dt><dd>${posting ? html`<${SafeLink} href=${job.url}>View on ${linkSite(posting)}<//>` : 'No web address'}${job.ats === 'demo' ? (posting.startsWith('/') ? ' (not a real employer)' : ' (practice board, not a real employer)') : job.ats !== 'other' ? ` (${systemName(job.ats)})` : ''}</dd>
       </dl>
       ${job.closed_at && html`<p class="note bad">Closed ${formatAgo(job.closed_at)}: this job left the company’s board, or you removed the company from your list.</p>`}
       <div class="resumepick"><label for=${trackField}>Role for this job (sets which resume is used)</label>

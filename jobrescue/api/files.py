@@ -38,7 +38,7 @@ def static_or_index(path: str) -> Response:
     """Registered last: static assets, and index.html for the UI's own paths."""
     if path == "demo":  # the catch-all runs before Starlette's own trailing-slash redirect
         return RedirectResponse("/demo/")
-    if path.split("/", 1)[0] in ("api", "files", "demo"):
+    if path.split("/", 1)[0] in ("api", "files", "demo", "browser"):
         raise HTTPException(404, "Not found.")
     root = STATIC_DIR.resolve()
     index = root / "index.html"

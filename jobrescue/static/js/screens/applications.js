@@ -3,7 +3,7 @@ import {
   Check, TextArea,
 } from '../ui.js';
 import { StatusChip } from './jobs.js';
-import { formatDate, formatAgo, formatNumber, isActive, outcomeText, sourceLabel, applyModeInfo, asText } from '../format.js';
+import { formatDate, formatAgo, formatNumber, isActive, outcomeText, sourceLabel, applyModeInfo, asText, browserWords, VIEW_OFF_TEXT } from '../format.js';
 import { screenshotUrl } from '../url.js';
 import { concernsApplication } from '../state.js';
 
@@ -42,23 +42,43 @@ function AnswerCard({ app, pending, act }) {
 }
 
 function ActionNeeded({ app, pending, act }) {
-  return html`<h2 id="turn">Do this in the browser window</h2>
+  const { serverMode, browserView } = useApp();
+  const words = browserWords({ serverMode, browserView });
+  return html`<h2 id="turn">${words.action}</h2>
     <p class="question pre">${pending.prompt}</p>
-    <p class="muted">Use the Chromium window Job Rescue opened, not this one. Claude waits until you press the button.</p>
+    ${!serverMode ? html`<p class="muted">Use the Chromium window Job Rescue opened, not this one. Claude waits until you press the button.</p>`
+      : browserView ? html`<p class="muted">Claude waits until you press Continue.</p>`
+        : html`<p class="muted">The browser view is off, so you cannot do this step here. Continue only if you finished this step somewhere else. Otherwise cancel, and apply on the employer’s site yourself.</p>`}
     <${Shot} name=${pending.screenshot} />
-    <div class="row"><${ActionButton} kind="primary" busyText="Continuing…" onAct=${() => act((api) => api.resumeApplication(app.id))}>I’ve done it, continue<//></div>`;
+    <div class="row"><${ActionButton} kind="primary" busyText="Continuing…" onAct=${() => act((api) => api.resumeApplication(app.id))}>${words.proceed}<//></div>`;
 }
 
 function SubmitCard({ app, pending, act }) {
+  const words = browserWords(useApp());
   const written = app.filled.filter((f) => f.source === 'generated').length;
   return html`<h2 id="turn">Read this before it goes out</h2>
     <p class="pre">${pending.prompt}</p>
     ${written > 0 && html`<p class="note">${written === 1 ? 'One answer was' : `${written} answers were`} written by Claude and marked below. Check that ${written === 1 ? 'it is' : 'they are'} true.</p>`}
-    ${app.filled.length > 0 ? html`<${FilledTable} fields=${app.filled} />` : html`<p class="note bad">No list of filled fields came with this form. Check the browser window before you submit.</p>`}
+    ${app.filled.length > 0 ? html`<${FilledTable} fields=${app.filled} />` : html`<p class="note bad">No list of filled fields came with this form. ${words.check}</p>`}
     <${Shot} name=${pending.screenshot} large />
     ${app.dry_run && html`<p class="note">Dry run is on for this application, so the final submit will not be pressed.</p>`}
     <div class="row"><${ActionButton} kind="primary big" busyText="Submitting…" onAct=${() => act((api) => api.submitApplication(app.id))}>Submit application<//>
       <${ActionButton} busyText="Stopping…" onAct=${() => act((api) => api.cancelApplication(app.id))}>Don’t submit<//></div>`;
+}
+
+/**
+ * The agent's own browser, live. Drawn from fixed values and a stable key: a remount
+ * would drop the connection. A second viewer replaces the first.
+ */
+function BrowserView({ queued }) {
+  const { browserView, health } = useApp();
+  if (!health) return null;
+  if (!browserView) return html`<p class="note viewoff">${VIEW_OFF_TEXT}</p>`;
+  return html`<section class="browserview" aria-labelledby="view-head">
+    <div class="viewhead"><h2 id="view-head">Browser view</h2>
+      <a href="/browser/" target="_blank" rel="noopener noreferrer">Open in a new tab</a></div>
+    <p class="muted">${queued ? 'This application has not started, so the view may show another one or nothing.' : 'It shows in one place at a time: opening it elsewhere disconnects it here.'}</p>
+    <iframe src="/browser/" title="The browser Claude is using"></iframe></section>`;
 }
 
 const KIND = { status: 'Status', tool: '', note: 'Note', question: 'Asked you', answer: 'You answered', error: 'Problem', screenshot: 'Screenshot' };
@@ -72,7 +92,7 @@ function Timeline({ events }) {
 }
 
 function Detail({ id }) {
-  const { api, hub } = useApp();
+  const { api, hub, serverMode } = useApp();
   const [live, setLive] = useState(true);
   const load = useLoad(() => api.application(id), [id], {
     topics: ['application'], when: (hint) => concernsApplication(hint, id), pollMs: live ? 5000 : 0,
@@ -107,6 +127,7 @@ function Detail({ id }) {
           ${a.job?.url && html`<${SafeLink} href=${a.job.url}>Open the posting<//>`}</div>
         ${waiting && html`<section ref=${card} class=${`turn ${a.pending.sensitive ? 'sensitive' : ''}`} aria-labelledby="turn">
           <${Card} key=${pendingKey} app=${a} pending=${a.pending} act=${act} /></section>`}
+        ${serverMode && active && html`<${BrowserView} key="view" queued=${a.status === 'queued'} />`}
         ${!active && html`<section class=${`outcome ${a.status}`}><p><strong>${outcomeText(a)}</strong></p>
           ${a.error && html`<p class="pre bad">${a.error}</p>`}${a.summary && html`<p class="pre">${a.summary}</p>`}
           <div class="row">${a.status === 'filled_not_submitted' && a.dry_run && html`<a class="btn" href="#/settings">Open Settings</a>`}

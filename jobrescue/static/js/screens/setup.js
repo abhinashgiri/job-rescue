@@ -1,6 +1,7 @@
 import { html, useApp, useLoad, PageHead, Command, Problem } from '../ui.js';
 import { setupProgress } from '../state.js';
 import { KeyPanel } from '../key.js';
+import { browserWords } from '../format.js';
 
 function Step({ done, optional, title, children }) {
   return html`<li class=${`step ${done ? 'done' : ''}`}>
@@ -17,11 +18,12 @@ export function Setup() {
   const p = setupProgress({
     health: app.health, profile: profile.data, tracks: tracks.data, filters: filters.data, claudeTested: app.claudeTested,
   });
+  const words = browserWords(app);
   const error = profile.error || tracks.error || filters.error;
 
   return html`<div class="page narrow">
     <${PageHead} title=${p.complete ? 'You’re set up' : 'Set up Job Rescue'}>
-      Fill in your details once. After that you pick a job, press Apply, and Claude fills the form in a browser window you can watch.
+      Fill in your details once. After that you pick a job, press Apply, and Claude fills the form ${words.setup}.
     <//>
     ${error && html`<${Problem} message=${error} onRetry=${() => { profile.reload(); tracks.reload(); filters.reload(); }} />`}
     <ol class="steps">
@@ -35,11 +37,15 @@ export function Setup() {
       <${Step} done=${p.filters} optional title="Set your filters">
         <p>Places, minimum pay, companies to skip. With no filters, every role that fits one of your resumes is shown.</p>
         <a class="btn" href="#/filters">Set filters</a><//>
-      <${Step} done=${p.browser} title="Install the browser Claude uses">
+      ${app.serverMode ? html`<${Step} done=${p.browser} title="The browser Claude uses">
+        ${p.browser ? html`<p>The browser is ready on the server.</p>` : html`
+          <p>The browser is not ready on the server. Check the server’s log.</p>
+          <button type="button" class="btn" onClick=${app.refresh}>Check again</button>`}<//>`
+      : html`<${Step} done=${p.browser} title="Install the browser Claude uses">
         ${p.browser ? html`<p>The browser is installed.</p>` : html`
           <p>Run this once in a terminal, in the Job Rescue folder. It downloads Chromium.</p>
           <${Command} text="python -m playwright install chromium" />
-          <button type="button" class="btn" onClick=${app.refresh}>Check again</button>`}<//>
+          <button type="button" class="btn" onClick=${app.refresh}>Check again</button>`}<//>`}
       <${Step} optional title="Try it on the practice board">
         <p>The app has a pretend job board built in. Apply there first to see how it works; nothing reaches a real employer.</p>
         <a class="btn" href="#/jobs">Find practice jobs</a>${' '}
@@ -51,6 +57,7 @@ export function Setup() {
         <li>It does not search or automate LinkedIn, Naukri or Indeed.</li>
         <li>CAPTCHAs, email codes and consent boxes are handed to you.</li>
         <li>Some sites block automated browsers. When that happens, you apply there yourself.</li>
+        ${app.serverMode && html`<li>On a server, job sites block automated browsers more often than from a home connection.</li>`}
       </ul></section>
   </div>`;
 }

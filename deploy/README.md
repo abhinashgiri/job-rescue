@@ -1,0 +1,75 @@
+# Running Job Rescue on a server
+
+The image runs the app, the agent's Chromium on a virtual display, and a VNC server that only the app can reach. You log in with one password, and watch and operate the browser inside the app's page.
+
+**This image is untested.** It was written on a machine where it could not be built or run. The start script was only syntax-checked and tried with stand-in programs. Try it on your own computer first, and do a dry run on the practice job board before using it for real applications.
+
+## Try it locally
+
+From the repository root:
+
+```sh
+docker build -f deploy/Dockerfile -t jobrescue .
+
+docker run --rm --name jobrescue \
+  -e JOBRESCUE_PASSWORD='choose-a-long-password' \
+  -e JOBRESCUE_PUBLIC_HOST=localhost \
+  -v jobrescue-data:/data \
+  -p 127.0.0.1:8787:8787 \
+  jobrescue
+```
+
+Open http://localhost:8787 and log in. `docker stop jobrescue` stops it; your data stays in the `jobrescue-data` volume.
+
+## Variables
+
+| Variable | Meaning |
+|---|---|
+| `JOBRESCUE_PASSWORD` | Required. The login password, at least 12 characters. The app does not start without it. |
+| `JOBRESCUE_PUBLIC_HOST` | Host names the app answers for, separated by commas, without `https://`. Requests for any other host get a 403. Not needed for `localhost`, or on Railway with its generated domain. |
+| `PORT` | Port the app listens on. Default 8787. Most platforms set it for you. |
+| `JOBRESCUE_BROWSER_VIEW` | Set to `0` to switch the browser view off. You then cannot step in for CAPTCHAs, codes and consent boxes. |
+| `JOBRESCUE_VNC_PORT` | Internal port of the VNC server. Default 5900. Change it only if it clashes. Never publish it: it has no password. |
+
+The image already sets these; leave them alone unless you know why:
+
+| Variable | Value in the image |
+|---|---|
+| `JOBRESCUE_MODE` | `server`: login required, browser view on |
+| `JOBRESCUE_HOME` | `/data`: where everything is stored |
+| `JOBRESCUE_CHROMIUM_NO_SANDBOX` | `1`: Chromium runs with `--no-sandbox` |
+| `JOBRESCUE_NO_KEYRING` | `1`: a container has no keychain, so secrets go to a file |
+
+Add the Claude API key in the app under Settings, or set `ANTHROPIC_API_KEY`.
+
+## On a container platform
+
+You need:
+
+- a build from `deploy/Dockerfile`, with the repository root as the build context
+- a persistent volume mounted at `/data`; without it every restart loses your profile, applications and site passwords
+- a public HTTPS domain that forwards to the app's port, WebSockets included; the browser view does not work over plain `http://` except on `localhost`
+- `JOBRESCUE_PASSWORD`, and `JOBRESCUE_PUBLIC_HOST` set to that domain
+- about 2 GB of RAM, because Chromium needs most of it
+- exactly one instance, always on: a sleeping instance cannot search or apply, and two cannot share the volume
+
+The container starts as root for one step: it gives the files in `/data` to the unprivileged `app` user (uid 10001), because platforms usually mount new volumes as root. Everything after that runs as `app`. If your platform forbids root, make the volume writable for the user it picks.
+
+If the display, the VNC server or the app stops, the container exits so the platform can restart it. An application that was running then is marked as interrupted. Restarts also log you out.
+
+### Railway
+
+1. Create a service from the repository and set its Dockerfile path to `deploy/Dockerfile`.
+2. Attach a volume with the mount path `/data`.
+3. Set the variable `JOBRESCUE_PASSWORD`. For a custom domain, also set `JOBRESCUE_PUBLIC_HOST`.
+4. Generate a domain under Networking. The app picks it up through `RAILWAY_PUBLIC_DOMAIN`; redeploy if you generated it after the first deploy.
+5. Allow about 2 GB of RAM, and keep serverless sleeping off.
+
+## What to expect
+
+- **More blocked sites than at home.** Job sites' bot protection blocks server IP addresses more often than home connections. The app does not try to get around that; apply on those sites yourself.
+- **Chromium runs with `--no-sandbox`.** Most containers do not allow its sandbox. A malicious page that breaks out of Chromium would reach the container's `app` user and `/data`.
+- **Secrets are in a file.** The Claude key (if you save it in the app) and the site passwords are in `/data/secrets.json`, readable only by the `app` user but not encrypted. Anyone with access to the volume or its backups can read them.
+- **The login password is the only lock.** Whoever has it controls the agent's browser and every site it is signed in to. Use a long one you use nowhere else.
+- **Pasting.** Your clipboard does not reach the remote browser by itself. Use **Paste text** above the browser view. Characters outside Western European alphabets may not survive.
+- **Untested.** See the top of this page.

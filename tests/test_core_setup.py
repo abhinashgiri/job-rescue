@@ -62,6 +62,7 @@ def test_health(client, tmp_path, monkeypatch):
         "ok": True, "version": config.VERSION, "data_dir": str(config.data_dir()), "api_key_set": False,
         "credential_source": "",
         "has_profile": False, "tracks": 0, "playwright_ready": False,
+        "server_mode": False, "browser_view": False,
     }  # fmt: skip
     (tmp_path / "pw/chromium_headless_shell-1/x").mkdir(parents=True)
     (tmp_path / "pw/chromium-1").mkdir()

@@ -3,7 +3,7 @@ import {
   html, createContext, useContext, useState, useEffect, useRef, useCallback, useMemo,
 } from '../vendor/preact-htm.js';
 import { addChips, coalesce } from './state.js';
-import { safeUrl, hostOf } from './url.js';
+import { linkUrl, linkSite } from './url.js';
 
 export { html, useState, useEffect, useRef, useCallback, useMemo };
 
@@ -141,9 +141,9 @@ export function ConfirmButton({ children, confirm, onAct, done, label, kind = 'q
 
 /** Opens in a new tab. Anything that is not plain http(s) is shown as text only. */
 export function SafeLink({ href, children, class: cls = '' }) {
-  const url = safeUrl(href);
+  const url = linkUrl(href, useApp()?.serverMode);
   if (!url) return html`<span class=${cls}>${children || href}</span>`;
-  return html`<a class=${cls} href=${url} target="_blank" rel="noopener noreferrer" title=${`Opens ${hostOf(url)} in a new tab`}>${children || url}</a>`;
+  return html`<a class=${cls} href=${url} target="_blank" rel="noopener noreferrer" title=${`Opens ${linkSite(url)} in a new tab`}>${children || url}</a>`;
 }
 
 // --- form fields -------------------------------------------------------------------

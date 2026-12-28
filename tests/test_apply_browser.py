@@ -74,6 +74,39 @@ async def test_launch_is_visible_and_plain():
         s.current_url()
 
 
+async def launch_kwargs():
+    page, _ = make_page()
+    _, _, chromium = await session(page)
+    return chromium.launch_persistent_context.await_args.kwargs
+
+
+WINDOW_ARGS = ["--start-maximized", "--window-position=0,0", "--window-size=1280,900"]
+PLAIN = {"headless": False, "accept_downloads": False}
+
+
+async def test_launch_in_the_server_container(monkeypatch):
+    monkeypatch.setenv("JOBRESCUE_MODE", "server")
+    monkeypatch.setenv("JOBRESCUE_CHROMIUM_NO_SANDBOX", "1")
+    assert await launch_kwargs() == {
+        **PLAIN, "user_data_dir": config.browser_profile_dir(),
+        "chromium_sandbox": False, "no_viewport": True, "args": ["--no-sandbox", *WINDOW_ARGS],
+    }
+
+
+async def test_launch_in_server_mode_keeps_the_sandbox_unless_told(monkeypatch):
+    monkeypatch.setenv("JOBRESCUE_MODE", "server")
+    assert await launch_kwargs() == {
+        **PLAIN, "user_data_dir": config.browser_profile_dir(), "no_viewport": True, "args": WINDOW_ARGS,
+    }
+
+
+async def test_no_sandbox_alone_changes_only_the_sandbox(monkeypatch):
+    monkeypatch.setenv("JOBRESCUE_CHROMIUM_NO_SANDBOX", "1")
+    assert await launch_kwargs() == {
+        **PLAIN, "user_data_dir": config.browser_profile_dir(), "chromium_sandbox": False, "args": ["--no-sandbox"],
+    }
+
+
 @pytest.mark.parametrize("message,expected", [
     ("BrowserType.launch_persistent_context: Executable doesn't exist at /x/chrome", "playwright install chromium"),
     ("Missing X server or $DISPLAY", "desktop screen"),

@@ -2,15 +2,16 @@
 // turns every failure into an ApiError whose message can be shown to the user.
 
 export class ApiError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, retryAfter = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.retryAfter = retryAfter; // the raw header, on 429 only
   }
 }
 
 /** FastAPI sends a string for app errors and a list for validation errors. */
-export function errorMessage(payload, status) {
+export function errorMessage(payload, status, serverMode = false) {
   const detail = payload && typeof payload === 'object' ? payload.detail : undefined;
   if (typeof detail === 'string' && detail.trim()) return detail;
   if (Array.isArray(detail) && detail.length) {
@@ -23,7 +24,7 @@ export function errorMessage(payload, status) {
     }).join('; ');
   }
   if (status === 404) return 'Job Rescue could not find that. It may have been deleted.';
-  return `The app returned an error (${status}). Check the terminal where Job Rescue is running.`;
+  return `The app returned an error (${status}). Check the ${serverMode ? 'server’s log' : 'terminal where Job Rescue is running'}.`;
 }
 
 export function queryString(params) {
@@ -35,7 +36,10 @@ export function queryString(params) {
   return text ? `?${text}` : '';
 }
 
-export function createApi(fetchImpl = (...args) => globalThis.fetch(...args)) {
+const OPEN_PATHS = ['/session', '/login']; // a 401 here is an answer, not the end of a session
+
+/** `onUnauthorized` runs when a call finds that the session has ended (server mode). */
+export function createApi(fetchImpl = (...args) => globalThis.fetch(...args), { serverMode = false, onUnauthorized = null } = {}) {
   async function request(method, path, { body, form, query } = {}) {
     const headers = { Accept: 'application/json' };
     const init = { method, headers };
@@ -50,7 +54,7 @@ export function createApi(fetchImpl = (...args) => globalThis.fetch(...args)) {
     try {
       response = await fetchImpl(`/api${path}${queryString(query)}`, init);
     } catch {
-      throw new ApiError('Job Rescue is not responding. Check that it is still running in your terminal.', 0);
+      throw new ApiError(`Job Rescue is not responding. Check ${serverMode ? 'your connection, and that the server is running' : 'that it is still running in your terminal'}.`, 0);
     }
     const text = await response.text();
     let payload = null;
@@ -58,7 +62,11 @@ export function createApi(fetchImpl = (...args) => globalThis.fetch(...args)) {
     if (text) {
       try { payload = JSON.parse(text); } catch { parsed = false; }
     }
-    if (!response.ok) throw new ApiError(errorMessage(payload, response.status), response.status);
+    if (!response.ok) {
+      if (response.status === 401 && !OPEN_PATHS.includes(path)) onUnauthorized?.();
+      throw new ApiError(errorMessage(payload, response.status, serverMode), response.status,
+        response.status === 429 ? response.headers.get('Retry-After') : null);
+    }
     if (!parsed) throw new ApiError('The app sent a reply this page could not read.', response.status);
     return payload;
   }
@@ -70,6 +78,9 @@ export function createApi(fetchImpl = (...args) => globalThis.fetch(...args)) {
 
   return {
     request,
+    session: () => get('/session'),
+    login: (password) => post('/login', { password }),
+    logout: () => post('/logout'),
     health: () => get('/health'),
     settings: () => get('/settings'),
     saveSettings: (patch) => put('/settings', patch),

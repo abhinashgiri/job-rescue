@@ -1,0 +1,28 @@
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column;
+  font: 15px/1.4 system-ui, sans-serif;
+  color: CanvasText; background: Canvas;
+}
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; }
+#status { flex: 1 1 14em; margin: 0; }
+#status::before {
+  content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px;
+  border-radius: 50%; background: #b7791f;
+}
+#status[data-state="connected"]::before { background: #2f855a; }
+#status[data-state="stopped"]::before { background: #718096; }
+button {
+  font: inherit; padding: 5px 12px; cursor: pointer;
+  color: inherit; background: transparent; border: 1px solid #8888; border-radius: 6px;
+}
+button:hover { background: #8882; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid #3182ce; outline-offset: 1px; }
+#paste { display: grid; gap: 6px; padding: 0 12px 10px; justify-items: start; }
+#paste label { font-weight: 600; }
+#paste textarea { width: 100%; font: inherit; padding: 6px 8px; resize: vertical; }
+#paste p { margin: 0; font-size: 13px; }
+#screen { flex: 1; min-height: 0; overflow: hidden; background: #282828; }

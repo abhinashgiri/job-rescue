@@ -1,9 +1,11 @@
 // Job Rescue UI: shell, hash routing, live events. Screens live in js/screens/.
 import { render, Component } from './vendor/preact-htm.js';
-import { html, AppContext, useApp, useLoad, useEffect, useRef, useState, useMemo } from './js/ui.js';
+import { html, ActionButton, AppContext, useApp, useLoad, useEffect, useRef, useState, useMemo } from './js/ui.js';
 import { createApi } from './js/api.js';
+import { SESSION_START, checkSession, nextSession } from './js/session.js';
 import { createHub, connectEvents, parseRoute, setupProgress } from './js/state.js';
 import { DRY_RUN_TEXT, isActive, isYourTurn, statusInfo } from './js/format.js';
+import { Login, Unreachable } from './js/screens/login.js';
 import { Setup } from './js/screens/setup.js';
 import { Profile } from './js/screens/profile.js';
 import { Tracks } from './js/screens/tracks.js';
@@ -71,6 +73,15 @@ function Handoff({ list, route }) {
   return html`<div role="status">${content}</div>`;
 }
 
+/** Unsaved edits live only in this page, so say so before dropping them. */
+function LogOut() {
+  const { drafts, logOut } = useApp();
+  const [asking, setAsking] = useState(false);
+  const act = async () => { if (drafts.size && !asking) setAsking(true); else await logOut(); };
+  return html`<span class="logout"><${ActionButton} kind="small" busyText="Logging out…" onAct=${act}>${asking ? 'Log out and lose unsaved changes' : 'Log out'}<//>
+    ${asking && html`<button type="button" class="btn quiet small" onClick=${() => setAsking(false)}>Stay</button>`}</span>`;
+}
+
 function Shell({ route, online, toasts, dismiss }) {
   const app = useApp();
   const list = app.applications.data || [];
@@ -100,6 +111,7 @@ function Shell({ route, online, toasts, dismiss }) {
   return html`<a class="skip" href="#main" onClick=${(e) => { e.preventDefault(); main.current?.focus(); }}>Skip to content</a>
     <header class="top"><a class="brand" href="#/jobs"><img src="/icon.svg" alt="" width="28" height="28" />Job Rescue</a>
       ${app.settings?.dry_run && html`<a class="dryrun" href="#/settings" title=${`Dry run: ${DRY_RUN_TEXT} Change this in Settings.`}>DRY RUN</a>`}
+      ${app.serverMode && html`<span class="hosted" title="This copy of Job Rescue runs on a server and keeps your data there.">Hosted</span><${LogOut} />`}
     </header>
     <nav class="side" aria-label="Main">${SCREENS.map(([key, label]) => html`<a key=${key} href=${`#/${key}`} aria-current=${route.screen === key ? 'page' : null}>
       <span>${label}</span>${key === 'applications' && waiting > 0 && html`<span class="badge">${waiting}<span class="sr"> waiting for you</span></span>`}</a>`)}</nav>
@@ -123,29 +135,50 @@ function Data({ base, route, online, toasts, dismiss }) {
   const [claudeTested, setTested] = useState(readFlag);
   const app = {
     ...base, healthLoad, settingsLoad, tracks, applications, claudeTested,
-    health: healthLoad.data, settings: settingsLoad.data, setSettings: settingsLoad.setData,
+    health: healthLoad.data, browserView: Boolean(healthLoad.data?.browser_view), settings: settingsLoad.data, setSettings: settingsLoad.setData,
     setClaudeTested: (on) => { writeFlag(on); setTested(on); },
     refresh: () => Promise.all([healthLoad.reload(), settingsLoad.reload(), tracks.reload(), applications.reload()]),
   };
   return html`<${AppContext.Provider} value=${app}><${Shell} route=${route} online=${online} toasts=${toasts} dismiss=${dismiss} /><//>`;
 }
 
-export function App() {
+export function App({ serverMode = false, onExpired, onLoggedOut }) {
   const [route, setRoute] = useState(() => parseRoute(location.hash));
   const [online, setOnline] = useState(true);
   const { toasts, toast, dismiss } = useToasts();
-  const base = useMemo(() => ({ api: createApi(), hub: createHub(), drafts: new Map(), memo: {}, toast }), []);
+  const base = useMemo(() => ({ api: serverMode ? createApi(undefined, { serverMode, onUnauthorized: onExpired }) : createApi(), serverMode, hub: createHub(), drafts: new Map(), memo: {}, toast,
+    logOut: async () => { await base.api.logout(); onLoggedOut(); } }), []);
   useEffect(() => {
     const onHash = () => setRoute(parseRoute(location.hash));
     const onLeave = (e) => { if (base.drafts.size) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('beforeunload', onLeave);
-    const stop = connectEvents({ hub: base.hub, onState: setOnline });
+    const onState = (up) => {
+      setOnline(up);
+      // A closed stream does not say why; ask whether the session is what ended.
+      if (!up && serverMode) checkSession(base.api).then((s) => { if (s.server_mode && !s.authenticated) onExpired(); });
+    };
+    const stop = connectEvents({ hub: base.hub, onState });
     return () => { stop(); window.removeEventListener('hashchange', onHash); window.removeEventListener('beforeunload', onLeave); };
   }, []);
   return html`<${AppContext.Provider} value=${base}><${Data} base=${base} route=${route} online=${online} toasts=${toasts} dismiss=${dismiss} /><//>`;
 }
 
+/** Nothing of the app, its live events included, exists until this lets it through. */
+function Gate() {
+  const [session, setSession] = useState(SESSION_START);
+  const api = useMemo(() => createApi(undefined, { serverMode: session.serverMode }), [session.serverMode]);
+  const send = (event) => setSession((state) => nextSession(state, event));
+  const check = async () => { send({ type: 'checking' }); send(await checkSession(api)); };
+  useEffect(() => { check(); }, []);
+  const { phase, serverMode, notice, epoch } = session;
+  if (phase === 'checking') return html`<p class="boot">Loading Job Rescue…</p>`;
+  if (phase === 'error') return html`<${Unreachable} message=${notice} onRetry=${check} />`;
+  if (phase === 'login') return html`<${Login} api=${api} notice=${notice} onLoggedIn=${() => send({ type: 'loggedIn' })} />`;
+  return html`<${App} key=${epoch} serverMode=${serverMode}
+    onExpired=${() => send({ type: 'expired', epoch })} onLoggedOut=${() => send({ type: 'loggedOut', epoch })} />`;
+}
+
 const root = document.getElementById('app');
 root.replaceChildren();
-render(html`<${App} />`, root);
+render(html`<${Gate} />`, root);
