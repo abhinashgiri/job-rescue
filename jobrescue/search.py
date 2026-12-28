@@ -1,4 +1,4 @@
-"""The search: fetch boards -> store jobs -> match -> score."""
+"""The search: fetch boards -> store and match each company's jobs as it is read -> score."""
 
 from __future__ import annotations
 
@@ -245,6 +245,32 @@ def rematch_all() -> int:
     return changed
 
 
+def _match_company(company: Company) -> tuple[int, int]:
+    """Match one company's open jobs. (changed, open matches it has now)"""
+    board = (company.ats, company.token)
+    with _match_lock:
+        changed = _rematch(_open_jobs("AND j.ats = ? AND j.company_token = ?", board))
+    with db.session() as conn:
+        matched = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE ats = ? AND company_token = ? AND passed_filters = 1 AND closed_at = ''", board
+        ).fetchone()[0]
+    return changed, matched
+
+
+def _place_added(job_id: int, track_id: Optional[int]) -> None:
+    """Match a job the user added by its link, or put it in the role they chose for it."""
+    with _match_lock:
+        if track_id is None:
+            _rematch([job for job in [repo.get_job(job_id)] if job])
+            return
+        with db.session() as conn:
+            conn.execute(
+                "UPDATE jobs SET track_id = ?, passed_filters = 1, filter_reasons = '[]', filter_notes = ?, "
+                "fit = CASE WHEN fit_track_id IS ? THEN fit END WHERE id = ?",
+                (track_id, db.dumps([ADDED_BY_HAND]), track_id, job_id),
+            )
+
+
 def set_job_track(job_id: int, track_id: Optional[int]) -> None:
     """Pin a job to a track the user chose, or (None) go back to automatic matching."""
     with _match_lock:
@@ -439,13 +465,14 @@ class SearchRunner:
         try:
             async with _http_client() as http:
                 await self._fetch_all(http)
+                # Once more for all: companies that could not be read keep jobs that grow too old.
                 self._publish(phase="matching")
                 await asyncio.to_thread(rematch_all)
                 if await self._fill_details(http):
                     await asyncio.to_thread(rematch_all)
             with db.session() as conn:
                 matched = conn.execute("SELECT COUNT(*) FROM jobs WHERE passed_filters = 1 AND closed_at = ''").fetchone()[0]
-            self._publish(jobs_matched=matched)
+            self._publish(jobs_matched=matched, matched_so_far=matched)
             await self._score_new()
             try:
                 await notify_new_matches()
@@ -469,39 +496,49 @@ class SearchRunner:
         fast, slow = asyncio.Semaphore(MAX_FETCHES), asyncio.Semaphore(MAX_WORKDAY_FETCHES)
 
         async def one(company: Company) -> None:
-            async with slow if company.ats == "workday" else fast:
-                await self._fetch_one(company, http)
+            await self._fetch_one(company, http, slow if company.ats == "workday" else fast)
 
-        def found(company: Company, postings: list[JobPosting]) -> None:
+        async def found(company: Company, postings: list[JobPosting]) -> None:
             self._status.companies_total += 1
-            self._stored(company, postings, *_store_listing(company, postings))
-            self._publish(companies_done=self._status.companies_done + 1)
+            await self._company_read(company, postings, *_store_listing(company, postings))
 
-        await asyncio.gather(*(one(c) for c in companies))
+        # The practice board needs no network: its jobs show before anything slow starts.
+        await asyncio.gather(*(one(c) for c in companies if c.ats == "demo"))
+        await asyncio.gather(*(one(c) for c in companies if c.ats != "demo"))
         if unknown:
             await discover.run(unknown, http, found)
 
-    async def _fetch_one(self, company: Company, http: httpx.AsyncClient) -> None:
+    async def _fetch_one(self, company: Company, http: httpx.AsyncClient, gate: asyncio.Semaphore) -> None:
         try:
             adapter = ADAPTERS.get(company.ats)
             if adapter is None:
                 raise SourceError(f"no adapter for {company.ats}")
-            postings = await adapter.list_jobs(company, http)
+            async with gate:
+                postings = await adapter.list_jobs(company, http)
             new, closed = _store_listing(company, postings)
         except Exception as exc:  # one odd board must not end the sweep
             error = exc if isinstance(exc, SourceError) else SourceError(f"could not read the board ({type(exc).__name__})")
             _record_error(company, error)
             self._status.errors.append(f"{company.name}: {error.message}")
+            self._publish(companies_done=self._status.companies_done + 1)
         else:
-            self._stored(company, postings, new, closed)
-        self._publish(companies_done=self._status.companies_done + 1)
+            await self._company_read(company, postings, new, closed)
 
-    def _stored(self, company: Company, postings: list[JobPosting], new: int, closed: int) -> None:
+    async def _company_read(self, company: Company, postings: list[JobPosting], new: int, closed: int) -> None:
+        """Match a company's stored listing right away, so its matches show while others are read."""
         _record_ok(company, len(postings))
         self._status.jobs_seen += len(postings)
         self._status.jobs_new += new
-        if new or closed:
-            events.publish("jobs", {"changed": new + closed})
+        changed = matched = 0
+        try:
+            changed, matched = await asyncio.to_thread(_match_company, company)
+        except Exception as exc:  # the rematch after the last company tries again
+            log.warning("matching %s/%s failed: %s", company.ats, company.token, type(exc).__name__)
+        self._publish(
+            companies_done=self._status.companies_done + 1, matched_so_far=self._status.matched_so_far + matched
+        )
+        if new or closed or changed:
+            events.publish("jobs", {"changed": max(new + closed, changed), "matched_so_far": self._status.matched_so_far})
 
     async def _fill_details(self, http: httpx.AsyncClient) -> int:
         """Fetch descriptions for a few matches whose board does not list them."""
@@ -608,15 +645,7 @@ class SearchRunner:
         with db.session() as conn:
             _upsert_job(conn, posting, db.now())
         job_id = _job_id(posting)
-        if track_id is None:
-            _rematch([job for job in [repo.get_job(job_id)] if job])
-        else:
-            with db.session() as conn:
-                conn.execute(
-                    "UPDATE jobs SET track_id = ?, passed_filters = 1, filter_reasons = '[]', filter_notes = ?, "
-                    "fit = CASE WHEN fit_track_id IS ? THEN fit END WHERE id = ?",
-                    (track_id, db.dumps([ADDED_BY_HAND]), track_id, job_id),
-                )
+        await asyncio.to_thread(_place_added, job_id, track_id)
         events.publish("jobs", {"changed": 1})
         job = repo.get_job(job_id)
         assert job is not None

@@ -73,10 +73,15 @@ export function connectEvents({ hub, onState = () => {}, Source = globalThis.Eve
 /** Should an application detail view refetch for this event? */
 export const concernsApplication = (hint, id) => hint?.id === undefined || Number(hint.id) === Number(id);
 
-/** Run fn at most once per `ms`, always once more after the last call. */
-export function coalesce(fn, ms = 250) {
+/** Run fn `ms` after the first call, at most once per `gapMs`, always once more after the last call. */
+export function coalesce(fn, ms = 250, gapMs = 0) {
   let timer = null;
-  const run = () => { if (timer === null) timer = setTimeout(() => { timer = null; fn(); }, ms); };
+  let last = -Infinity;
+  const run = () => {
+    if (timer !== null) return;
+    const delay = Math.max(ms, last + gapMs - Date.now());
+    timer = setTimeout(() => { timer = null; last = Date.now(); fn(); }, delay);
+  };
   run.cancel = () => { clearTimeout(timer); timer = null; };
   return run;
 }

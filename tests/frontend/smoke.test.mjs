@@ -137,6 +137,27 @@ test('live events: hints, reconnect with backoff, and a refetch after a gap', ()
   assert.equal(state.concernsApplication({}, '7'), true);
 });
 
+test('events reload at once, then at most once per gap, and never miss the last one', async () => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let runs = 0;
+  const run = state.coalesce(() => { runs += 1; }, 5, 400);
+  run(); await wait(60);
+  assert.equal(runs, 1);
+  for (let i = 0; i < 10; i += 1) { run(); await wait(10); }
+  assert.equal(runs, 1);
+  await wait(450);
+  assert.equal(runs, 2);
+});
+
+test('the search line counts companies and matches while boards are read', () => {
+  const s = { running: true, phase: 'fetching', companies_total: 258, companies_done: 37, matched_so_far: 12 };
+  assert.equal(format.searchLine(s), 'Searching: 37 of 258 companies, 12 matches so far');
+  assert.match(format.searchLine({ ...s, matched_so_far: 1 }), /, 1 match so far$/);
+  assert.equal(format.searchLine({ ...s, phase: 'scoring' }), 'Scoring fit with Claude');
+  assert.equal(format.searchLine({ ...s, running: false, phase: 'done' }), 'Search finished');
+  assert.equal(format.searchLine(null), 'No search has run yet');
+});
+
 test('a resume draft fills gaps and never overwrites what the user typed', () => {
   const mine = { first_name: 'Asha', phone: '', skills: ['Python'], experience: [], notice_period: '60 days' };
   const { merged, filled, conflicts } = state.mergeProfileDraft(mine, {

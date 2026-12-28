@@ -14,11 +14,18 @@ from .models import ACTIVE_STATUSES, Application, Job
 
 # --- dates ----------------------------------------------------------------------
 #
-# Timestamps are stored in UTC; "today" and calendar dates are the server's local ones.
+# Timestamps are stored in UTC; "today" and calendar dates are the server's local ones
+# (its time zone, or the one in the variable TZ).
 
 
 def _utc(local: datetime) -> str:
     return local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def start_of_today(now: Optional[datetime] = None) -> str:
+    """The last local midnight as a stored timestamp. Every daily limit counts from here."""
+    today = (now or datetime.now(timezone.utc)).astimezone().date()
+    return _utc(datetime.combine(today, time()))
 
 
 def local_date(timestamp: str) -> str:
@@ -95,12 +102,11 @@ def duplicate_message(job: Job, found: Application) -> str:
 
 def tokens_today() -> int:
     """Tokens used by applications started today, cached ones included."""
-    midnight = _utc(datetime.combine(datetime.now().date(), time()))
     with db.session() as conn:
         return conn.execute(
             "SELECT COALESCE(SUM(input_tokens + cache_read_tokens + output_tokens), 0) "
             "FROM applications WHERE started_at >= ?",
-            (midnight,),
+            (start_of_today(),),
         ).fetchone()[0]
 
 

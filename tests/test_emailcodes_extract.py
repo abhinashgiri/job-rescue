@@ -117,19 +117,74 @@ def test_two_from_headers_are_refused():
     assert ec.sender_domain(head) == ""
 
 
-@pytest.mark.parametrize("result,failed", [
-    ("mx.example.com; dkim=pass header.d=acme.example; spf=pass smtp.mailfrom=acme.example", False),
-    ("mx.example.com;\n dkim=fail (bad signature) header.i=@acme.example header.s=x", True),
-    ("mx.example.com; spf=fail (example.com: not permitted (at all)) smtp.mailfrom=bounce@mail.acme.example", True),
-    ("mx.example.com; dkim=fail", True),
-    ("mx.example.com; dmarc=fail (p=NONE) header.from=acme.example", True),
-    ("mx.example.com; dkim=fail header.d=sender.example; dkim=pass header.d=acme.example", False),
-    ("mx.example.com; spf=softfail smtp.mailfrom=acme.example; dkim=neutral", False),
-    ("mx.example.com; dkim=pass (was dkim=fail; header.d=acme.example) header.d=acme.example", False),
+def verified(*results, sender="a@acme.example"):
+    lines = "".join(f"Authentication-Results: {r}\n" for r in results)
+    head = message_from_bytes(f"{lines}From: {sender}\n\n".encode())
+    return ec.sender_verified(head, ec.sender_domain(head))
+
+
+@pytest.mark.parametrize("result", [
+    "mx.example.com; dkim=pass header.d=acme.example",
+    "mx.example.com; dkim=pass header.i=@acme.example header.s=x header.b=\"Ab/c+d=\"",
+    "mx.example.com; dkim=pass header.i=@mail.acme.example header.d=acme.example",
+    "mx.example.com; spf=pass smtp.mailfrom=acme.example",
+    "mx.example.com; spf=pass (mx: domain of b@acme.example (ok) permits 192.0.2.1) smtp.mailfrom=\"prvs=1=b@bounce.acme.example\"",
+    "mx.example.com; spf=pass smtp.mailfrom=prvs=12ab=b@acme.example",
+    "mx.example.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=acme.example",
+    "mx.example.com; dmarc=pass header.from=mail.acme.example",  # a subdomain is the same site
+    "spf=none; dkim=none (not signed); dmarc=pass action=none header.from=acme.example;compauth=pass reason=100",  # no server name
+    "mx.example.com 1 ;\n\tDKIM/1 =  Pass\n\t(2048-bit; ok \\) really) (x)  Header.D = \"ACME.example\" ;\n  spf=neutral",
+    "mx.example.com; dkim=fail header.d=sender.example; dkim=pass header.d=acme.example",
+    "mx.example.com; dkim=pass (was dkim=fail; header.d=acme.example) header.d=acme.example",
+    "mx.example.com; spf=softfail smtp.mailfrom=acme.example; dkim=pass header.d=acme.example",
 ])
-def test_authentication_results(result, failed):
-    head = message_from_bytes(f"From: a@acme.example\nAuthentication-Results: {result}\n\n".encode())
-    assert ec.authentication_failed(head, "acme.example") is failed
+def test_a_pass_for_the_senders_own_domain_is_proof(result):
+    assert verified(result)
+
+
+@pytest.mark.parametrize("result", [
+    "mx.example.com; none",
+    "",
+    "mx.example.com; dkim=pass header.d=mailer.example; spf=pass smtp.mailfrom=b@mailer.example",  # a mailing service's own
+    "mx.example.com; dkim=pass header.d=mailer.example header.i=@acme.example",
+    "mx.example.com; dkim=pass header.d=acme.example.evil.example",
+    "mx.example.com; dkim=pass header.d=notacme.example",
+    "mx.example.com; dkim=pass",
+    "mx.example.com; dkim=pass header.from=acme.example",
+    "mx.example.com; spf=pass smtp.helo=acme.example",
+    "mx.example.com; spf=pass smtp.mailfrom=acme.example@evil.example",
+    "mx.example.com; spf=softfail smtp.mailfrom=acme.example; dkim=neutral header.d=acme.example",
+    "mx.example.com; dmarc=bestguesspass header.from=acme.example",
+    "mx.example.com; x-dkim=pass header.d=acme.example",
+    "mx.example.com; spf=none (dkim=pass header.d=acme.example; dmarc=pass header.from=acme.example)",
+    # a failure for this domain outweighs a pass
+    "mx.example.com;\n dkim=fail (bad signature) header.i=@acme.example header.s=x; spf=pass smtp.mailfrom=acme.example",
+    "mx.example.com; dkim=pass header.d=acme.example; spf=fail (no (at all)) smtp.mailfrom=bounce@mail.acme.example",
+    "mx.example.com; dkim=fail; spf=pass smtp.mailfrom=acme.example",
+    "mx.example.com; dkim=pass header.d=acme.example; dmarc=fail (p=NONE) header.from=acme.example",
+    # the sender's own envelope address, trying to add a result
+    'mx.example.com; spf=pass smtp.mailfrom="x; dmarc=pass header.from=acme.example; y="@evil.example',
+    'mx.example.com; spf=pass smtp.mailfrom="x\\"; dmarc=pass header.from=acme.example; y=\\""@evil.example',
+    'mx.example.com; spf=pass (domain of "x); dmarc=pass header.from=acme.example; y=("@evil.example ok) smtp.mailfrom=evil.example',
+    # malformed
+    "mx.example.com; dkim=pass header.d=acme.example; spf=none (open",
+    "mx.example.com; dkim=pass header.d=acme.example) x",
+    'mx.example.com; dkim=pass header.d="acme.example',
+    "mx.example.com; dkim=pass header.d=acme.example; " + "x" * 9000,
+])
+def test_anything_else_is_not(result):
+    assert not verified(result)
+
+
+def test_only_the_topmost_result_counts():
+    good, other = "mx.example.com; dkim=pass header.d=acme.example", "mx.example.com; dkim=pass header.d=evil.example"
+    assert not verified()
+    assert verified(good, other) and not verified(other, good)
+    assert verified(good, "mx.example.com; dkim=fail header.d=acme.example")
+
+
+def test_a_sender_on_a_subdomain_is_the_same_site():
+    assert verified("mx.example.com; spf=pass smtp.mailfrom=acme.example", sender="a@mail.acme.example")
 
 
 def test_mail_systems_count_only_on_their_own_sites():
@@ -196,7 +251,9 @@ def test_hints_and_reprs_hold_no_code():
 @pytest.mark.parametrize("junk", ["a" * 200_000, "1 " * 100_000, "code " * 50_000, "<a href=x>" * 20_000, "(" * 200_000])
 def test_odd_mails_do_not_hang(junk):
     began = time.monotonic()
-    raw = mail("a@acme.example", "Hello", junk, junk, headers=[("Authentication-Results", "x; " + "(" * 2000)])
+    raw = mail("a@acme.example", "Hello", junk, junk, auth="x; " + "(" * 2000)
     codes(raw, None)
-    ec.authentication_failed(message_from_bytes(raw), "acme.example")
+    assert not ec.sender_verified(message_from_bytes(raw), "acme.example")
+    for text in ("x; dkim=pass" + " a=b" * 1900, "x; dkim=pass" + " " * 7900 + "!", "x; dkim=pass " + "a" * 7900):
+        assert not verified(text)
     assert time.monotonic() - began < 5

@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from jobrescue import autopilot, config, db, repo, services
-from jobrescue.models import FitScore, Profile, SearchStatus
+from jobrescue import autopilot, config, db, repo, search, services
+from jobrescue.models import Company, FitScore, Profile, SearchStatus
 
 
 class StubManager:
@@ -219,6 +219,29 @@ async def test_run_now_searches_and_then_starts(ready):
             await asyncio.sleep(0.005)
     assert runner.runs == 1 and ready.started == [best]
     assert autopilot.status().last_result == "1 application started."
+
+
+async def test_it_runs_once_after_the_last_company(ready, monkeypatch):
+    for token in ("one", "two"):
+        repo.upsert_company(Company(name=token, ats="lever", token=token))
+
+    class Board:
+        async def list_jobs(self, company, http):
+            return []
+
+    monkeypatch.setitem(search.ADAPTERS, "lever", Board())
+    runner, seen = search.SearchRunner(), []
+
+    async def after_search():
+        seen.append((runner.status().phase, runner.status().companies_done))
+
+    monkeypatch.setattr(autopilot, "after_search", after_search)
+    services.set_search_runner(runner)
+    await services.start_search()
+    async with asyncio.timeout(5):
+        while services.search_running():
+            await asyncio.sleep(0.005)
+    assert seen == [("done", 2)]
 
 
 async def test_a_failed_search_starts_nothing(ready):

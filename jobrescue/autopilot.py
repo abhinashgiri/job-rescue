@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -53,11 +52,10 @@ def interval_minutes(settings: Settings) -> int:
 
 
 def started_today() -> int:
-    midnight = datetime.combine(datetime.now().date(), time()).astimezone(timezone.utc)
     with db.session() as conn:
         return conn.execute(
             "SELECT COUNT(*) FROM applications WHERE origin = 'autopilot' AND started_at >= ?",
-            (midnight.strftime("%Y-%m-%dT%H:%M:%SZ"),),
+            (tracker.start_of_today(),),
         ).fetchone()[0]
 
 

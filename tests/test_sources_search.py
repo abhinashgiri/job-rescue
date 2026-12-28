@@ -1,9 +1,10 @@
 import asyncio
+import threading
 
 import httpx
 import pytest
 
-from jobrescue import config, db, llm, repo, scoring, search
+from jobrescue import config, db, events, llm, repo, scoring, search
 from jobrescue.models import Company, Filters, FitScore, Job, JobPosting, Profile, Settings, Track
 from jobrescue.sources import ADAPTERS, SourceError
 from jobrescue.sources.base import JobList
@@ -404,3 +405,156 @@ def test_company_removed_while_its_board_is_read(boards):
     with db.session() as conn:
         conn.execute("DELETE FROM companies")
     assert search._store_listing(removed, boards.boards["fernway"]) == (0, 0) and jobs() == {}
+
+
+# --- matches show while the search goes on --------------------------------------
+
+
+class GatedAdapter(FakeAdapter):
+    """Boards named in `gates` answer only once their event is set."""
+
+    def __init__(self, boards, gates):
+        super().__init__(boards)
+        self.gates, self.asked = gates, []
+
+    async def list_jobs(self, company, http):
+        self.asked.append(company.token)
+        if company.token in self.gates:
+            await self.gates[company.token].wait()
+        return await super().list_jobs(company, http)
+
+
+async def until(ready):
+    async with asyncio.timeout(10):
+        while not ready():
+            await asyncio.sleep(0.01)
+
+
+def matching_ids():
+    from jobrescue.api.jobs import list_jobs
+
+    return {j.external_id for j in list_jobs(view="matches").items}
+
+
+def test_matches_show_while_a_slow_company_is_read(boards, monkeypatch):
+    add_track(keywords='["backend", "platform"]')
+    repo.upsert_company(search.DEMO_COMPANY)
+    for name in ("Slow", "Broken"):
+        repo.upsert_company(Company(name=name, ats="lever", token=name.lower()))
+
+    async def go():
+        gates = {"slow": asyncio.Event(), "broken": asyncio.Event()}
+        adapter = GatedAdapter({
+            **boards.boards, "slow": [posting("s1", company_token="slow")], "broken": SourceError("HTTP 500"),
+        }, gates)  # fmt: skip
+        monkeypatch.setitem(ADAPTERS, "lever", adapter)
+        started_with, original = [], search._match_company
+
+        def match(company):
+            if company.ats == "demo":
+                started_with.extend(adapter.asked)
+            return original(company)
+
+        monkeypatch.setattr(search, "_match_company", match)
+        runner = search.SearchRunner()
+        with events.Subscription() as subscription:
+            task = asyncio.create_task(runner.run())
+            await until(lambda: runner.status().companies_done == 2)
+            status, shown = runner.status(), matching_ids()
+            assert started_with == []  # the practice board was matched before anyone else was asked
+            assert (status.running, status.phase, status.companies_total, status.jobs_matched) == (True, "fetching", 4, 0)
+            assert "1" in shown and len(shown) > 1 and "s1" not in shown and status.matched_so_far == len(shown)
+            gates["broken"].set()
+            await until(lambda: runner.status().companies_done == 3)
+            assert runner.status().matched_so_far == len(shown)
+            gates["slow"].set()
+            done = await task
+            seen = []
+            while not subscription.queue.empty():
+                seen.append(subscription.queue.get_nowait())
+        assert (done.companies_done, done.matched_so_far, done.jobs_matched) == (4, len(shown) + 1, len(shown) + 1)
+        counts = [payload["matched_so_far"] for topic, payload in seen if topic == "jobs" and "matched_so_far" in payload]
+        assert len(counts) == 3 and counts == sorted(counts) and counts[-1] == len(shown) + 1
+
+    run(go())
+
+
+def test_only_a_listing_that_was_read_closes_jobs_and_only_its_own(boards):
+    add_track()
+    for token in ("broken", "off"):
+        boards.boards[token] = [posting(f"{token}-1", company_token=token)]
+        repo.upsert_company(Company(name=token, ats="lever", token=token))
+    run(search.SearchRunner().run())
+    boards.boards.update(fernway=[posting("2", "Accountant")], broken=SourceError("HTTP 500"), off=[])
+    with db.session() as conn:
+        conn.execute("UPDATE companies SET enabled = 0 WHERE token = 'off'")
+    status = run(search.SearchRunner().run())
+    assert {k for k, j in jobs().items() if j.closed_at} == {"1"}
+    assert status.matched_so_far == status.jobs_matched == 2  # the unread ones still count at the end
+
+
+@pytest.mark.parametrize("before_match", [False, True])
+def test_a_role_chosen_during_the_search_survives(boards, monkeypatch, before_match):
+    backend, finance = add_track(), add_track("Finance", '["controller"]')
+    repo.upsert_company(Company(name="Slow", ats="lever", token="slow"))
+
+    async def go():
+        gates = {"slow": asyncio.Event()}
+        monkeypatch.setitem(ADAPTERS, "lever", GatedAdapter({**boards.boards, "slow": []}, gates))
+        choosing = []
+        if before_match:  # chosen while this company's match is at work: it has read the job, not yet written
+            original = search.matching.match_job
+
+            def match_job(job, *args):
+                if job.external_id == "1" and not choosing:
+                    choosing.append(threading.Thread(target=search.set_job_track, args=(job.id, finance)))
+                    choosing[0].start()
+                    choosing[0].join(0.2)
+                    assert choosing[0].is_alive()  # it waits for the match to end
+                return original(job, *args)
+
+            monkeypatch.setattr(search.matching, "match_job", match_job)
+        runner = search.SearchRunner()
+        task = asyncio.create_task(runner.run())
+        await until(lambda: runner.status().companies_done == 1)
+        if before_match:
+            await asyncio.to_thread(choosing[0].join, 10)
+        else:
+            assert jobs()["1"].track_id == backend
+            await asyncio.to_thread(search.set_job_track, jobs()["1"].id, finance)
+        gates["slow"].set()
+        await task
+
+    run(go())
+    assert jobs()["1"].track_id == finance and search.ROLE_CHOSEN in jobs()["1"].filter_notes
+
+
+def test_a_company_that_cannot_be_matched_is_matched_at_the_end(boards, monkeypatch):
+    add_track()
+
+    def broken(company):
+        raise RuntimeError("odd")
+
+    monkeypatch.setattr(search, "_match_company", broken)
+    status = run(search.SearchRunner().run())
+    assert (status.phase, status.companies_done, status.jobs_matched, status.errors) == ("done", 1, 1, [])
+
+
+def test_scoring_waits_for_the_last_company(boards, monkeypatch):
+    calls = scoring_setup(boards, monkeypatch, 3, fit(85))
+    repo.upsert_company(Company(name="Slow", ats="lever", token="slow"))
+
+    async def go():
+        gates = {"slow": asyncio.Event()}
+        newest = posting("newest", company_token="slow", posted_at="2026-12-27T00:00:00Z")
+        monkeypatch.setitem(ADAPTERS, "lever", GatedAdapter({**boards.boards, "slow": [newest]}, gates))
+        config.save_settings(Settings(max_scores_per_search=1))
+        runner = search.SearchRunner()
+        task = asyncio.create_task(runner.run())
+        await until(lambda: runner.status().companies_done == 1)
+        assert runner.status().matched_so_far == 3 and calls == []
+        gates["slow"].set()
+        await task
+
+    run(go())
+    assert len(calls) == 1 and [k for k, j in jobs().items() if j.fit] == ["newest"]

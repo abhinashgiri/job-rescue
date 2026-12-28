@@ -184,6 +184,13 @@ class SearchRunner:
 `SearchRunner.run()` publishes `events.publish("search", {...status})` as it progresses
 and `events.publish("jobs", {"changed": n})` when rows change.
 
+A sweep reads the practice board first, then the others side by side. Each company's jobs are
+stored and matched (`_match_company`) as soon as its listing is in, so matches show while the
+sweep goes on; that event also carries `matched_so_far`. After the last company come one rematch
+of everything, details, scoring and the push alert, then autopilot. Only a listing that was
+read closes jobs, and only its own company's. Whatever writes a job's track holds `_match_lock`.
+`SearchStatus.companies_total` counts the boards that can be read, not `auto` or `manual` rows.
+
 ### APPLY
 
 ```python
@@ -204,7 +211,9 @@ that holds the **turn** (`_turn`, an `asyncio.Lock` that the system check takes 
 that waits for the user **parks**: it keeps its tab and state and passes the turn on. After
 the reply it waits for the turn again, ahead of applications that have not started. At most
 `max_parked` runs are parked before new ones stop starting; one without a reply for
-`park_timeout_hours` ends as `cancelled`. Right before a queued one starts, the token budget is
+`park_timeout_hours` ends as `cancelled`. All tabs share one set of cookies, so a queued run
+whose employer and apply host are those of a run that has started is passed over until that one
+ends; an event on it says why. Right before a queued one starts, the token budget is
 checked and the model recorded. An event with `data.retry` marks a run that the app itself cut
 short before anything was sent; autopilot may start that job again.
 
@@ -318,13 +327,18 @@ always in the tool list; when the feature is off they refuse and point to `reque
   subject, time and `Authentication-Results`; a body only when the sender qualifies. Attachments
   are skipped, and at most 256 kB of a message is fetched.
 - A sender qualifies when its registrable domain is a site of this application, or a sender of
-  the job-board system the application is on (`MAIL_SYSTEMS`, unverified). A recorded
-  dkim/spf/dmarc failure for that domain rules the message out.
+  the job-board system the application is on (`MAIL_SYSTEMS`, a list from
+  general knowledge), and the mail provider marks the mail as really from there. Proof is the topmost
+  `Authentication-Results` header, the one the receiving server adds: a dmarc, dkim or spf pass
+  that names the sender's registrable domain, and no failure for it. Lower headers can be forged
+  and are ignored; a missing or malformed one is no proof. A provider that adds no such header
+  of its own is not detected: a sender's header would then be the topmost.
+- When only unproven mail came, the tool says so and the user is asked as if none had come.
 - A link must be plain https on such a site and pass the run's `SiteAllowlist`; an email never
   adds a site. A link that would send the application is left to the user.
 - The code goes into the run's `Redactor` before it is typed. It is recorded as "•••" with
   source `secret`, and the model gets no screenshot while it is in view.
-- Anything unclear (several codes, unknown sender, one box per digit) goes to the user.
+- Anything unclear (several codes, unknown or unverified sender, one box per digit) goes to the user.
 
 ## Autopilot and answers
 

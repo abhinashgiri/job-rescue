@@ -41,7 +41,7 @@ export function EmailCodes() {
   }
   return html`<section class="group emailcodes" aria-labelledby="emailcodes-head"><h2 id="emailcodes-head">Email codes</h2>
     <p class="hint">Many sites email a code or a link when an account is created. Job Rescue can read that email itself instead of stopping to ask you.</p>
-    <p class="hint">This gives Job Rescue access to the mailbox you enter here. It only reads, and never marks, moves or deletes anything. While an application waits for a code, it looks at the sender, subject and time of the newest messages, and opens only those that arrived during that application from the site being applied to. Claude never sees the email or the code.</p>
+    <p class="hint">This gives Job Rescue access to the mailbox you enter here. It only reads, and never marks, moves or deletes anything. While an application waits for a code, it looks at the sender, subject and time of the newest messages, and opens only those that arrived during that application and that your mail provider marks as really coming from the site being applied to (or its job-board system). Otherwise you are asked as before. Claude never sees the email or the code.</p>
     <p class="hint">The password is stored ${serverMode ? 'on the server, next to your other secrets' : 'on this computer'}. It opens the whole mailbox to anyone who gets hold of it, so use an app password, or a mailbox kept only for job hunting.</p>
     <${Loaded} from=${load}>${(data) => {
       const complete = ['imap_host', 'imap_user', 'imap_password'].every((key) => data.saved.includes(key));

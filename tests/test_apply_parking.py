@@ -239,3 +239,113 @@ async def test_the_model_in_use_is_recorded_at_the_start():
     app_id = await bench.manager.start(job)
     config.save_settings(config.get_settings().model_copy(update={"model": "claude-sonnet-5-6"}))  # while queued
     assert (await ended(bench.manager, app_id)).model == "claude-sonnet-5-6"
+
+
+# --- two applications to one employer on one site share a sign-in and a draft ----------------
+
+BOARD, OWN = "https://boards.greenhouse.io", "https://careers.acme.com"
+
+
+def jobs_at(*places):
+    """seed()'s job (Acme on BOARD, without an apply address), then one for each (company, site)."""
+    first = seed()
+    ids = [first]
+    with db.session() as conn:
+        for n, (company, site) in enumerate(places):
+            ids.append(conn.execute(
+                "INSERT INTO jobs (ats, company, company_token, external_id, title, url, apply_url, first_seen_at, last_seen_at, track_id) "
+                "SELECT ats, ?, ?, ?, title, ?, ?, first_seen_at, last_seen_at, track_id FROM jobs WHERE id = ?",
+                (company, f"p{n}", str(n), f"https://www.example.com/{n}", f"{site}/{n}", first)).lastrowid)
+    return ids
+
+
+def waits(app_id):
+    app = repo.get_application(app_id, with_events=True)
+    return [e.message for e in app.events if e.message.startswith("Waits until your other application")]
+
+
+async def test_a_second_application_to_one_employer_on_one_site_waits_and_others_pass_it_in_order():
+    jobs = jobs_at(("ACME, Inc.", BOARD), ("Birch", BOARD), ("Acme", OWN), ("Cedar", OWN))
+    bench = Bench([ask("A?"), STOP], [ask("Birch?")], [ask("Own site?")], [ask("Cedar?")], [STOP])
+    first, same, *others = [await bench.manager.start(j) for j in jobs]
+    for app_id in others:  # another employer on the same host, and the same employer on another host
+        await until(app_id, "needs_answer")
+    assert bench.order == [0, 1, 2, 3] and bench.manager.parked() == 4
+    started = [repo.get_application(i, with_events=True) for i in (first, *others)]
+    begun = [next(e.id for e in a.events if e.data.get("status") == "running") for a in started]
+    assert begun == sorted(begun)
+    assert repo.get_application(same).status == "queued"
+    assert waits(same) == [
+        "Waits until your other application at ACME, Inc. is finished, because both use the same site account."
+    ]  # once, although it was passed over four times
+    assert not any(waits(i) for i in (first, *others))
+
+    await bench.manager.answer(first, "Yes")
+    assert (await ended(bench.manager, first)).status == "failed"
+    assert (await ended(bench.manager, same)).status == "failed" and bench.order == [0, 1, 2, 3, 0, 4]
+    assert bench.most_acting == 1
+    await bench.manager.shutdown()
+
+
+@pytest.mark.parametrize("how", ["cancel", "timeout", "decline"])
+async def test_the_waiting_one_starts_however_the_other_ends(how, monkeypatch):
+    jobs = jobs_at(("Acme", BOARD))
+    if how == "timeout":
+        monkeypatch.setattr(ApplyManager, "park_timeout_hours", staticmethod(lambda: 0.05 / 3600))
+    bench = Bench([fill_calls(), READY], [STOP])
+    first, second = [await bench.manager.start(j) for j in jobs]
+    if how != "timeout":
+        await until(first, "ready_to_submit")
+        await asyncio.sleep(0.02)
+        # Everything waits for the user: nobody has the turn, and nothing else is going on.
+        assert repo.get_application(second).status == "queued" and len(waits(second)) == 1
+        assert bench.manager._acting is None and not bench.manager._turn.locked()
+        if how == "cancel":
+            bench.manager._runs[first].task.cancel()
+        else:
+            await bench.manager.cancel(first)
+    status = "filled_not_submitted" if how == "decline" else "cancelled"
+    assert (await ended(bench.manager, first)).status == status
+    assert (await ended(bench.manager, second)).status == "failed" and bench.order == [0, 0, 1]
+    assert len(waits(second)) == 1 and bench.manager._acting is None
+
+
+async def test_the_other_goes_on_after_a_reply_while_the_second_still_waits():
+    jobs = jobs_at(("Acme", BOARD))
+    bench = Bench([ask("A?"), ask("B?"), STOP], [STOP])
+    first, second = [await bench.manager.start(j) for j in jobs]
+    await until(first, "needs_answer")
+    await bench.manager.answer(first, "Yes")
+    await until(first, "needs_answer")
+    await asyncio.sleep(0.02)
+    assert bench.order == [0, 0] and len(waits(second)) == 1
+    await bench.manager.cancel(first)
+    await ended(bench.manager, second)
+    assert bench.order == [0, 0, 1]
+
+
+async def test_cancelling_the_waiting_one_leaves_the_rest_alone():
+    jobs = jobs_at(("Acme", BOARD), ("Acme", BOARD))
+    bench = Bench([ask("A?")], [STOP])
+    first, second, third = [await bench.manager.start(j) for j in jobs]
+    await until(first, "needs_answer")
+    await bench.manager.cancel(second)
+    app = repo.get_application(second)
+    assert app.status == "cancelled" and app.finished_at
+    assert [repo.get_application(i).status for i in (first, third)] == ["needs_answer", "queued"]
+    await bench.manager.cancel(first)
+    assert (await ended(bench.manager, third)).status == "failed"
+    assert bench.order == [0, 1] and not bench.manager._queued and bench.manager._acting is None
+
+
+async def test_the_turn_reaches_the_next_one_when_its_owner_was_cancelled_a_moment_ago():
+    jobs = more_jobs(seed(), 3)
+    bench = Bench([STOP])
+    async with bench.manager._turn:
+        first, second, third = [await bench.manager.start(j) for j in jobs]
+        await asyncio.sleep(0.01)
+        bench.manager._runs[second].task.cancel()
+        bench.manager._runs[first].task.cancel()
+        bench.manager.pass_turn(bench.manager._runs[first])  # before the second's task noticed
+    assert (await ended(bench.manager, third)).status == "failed" and bench.order == [0]
+    assert [repo.get_application(i).status for i in (first, second)] == ["cancelled", "cancelled"]

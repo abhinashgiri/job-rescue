@@ -2,7 +2,8 @@
 
 Off by default. The user gives the app a mailbox (IMAP over TLS) in Settings. While an
 application waits for a code or a confirmation link, this module looks at the newest
-messages there and uses one only when the site being applied to sent it.
+messages there and uses one only when the mailbox's own server vouches that the site being
+applied to (or its job-board system) sent it.
 
 Rules this module keeps (see "Email codes" in ARCHITECTURE.md):
 
@@ -106,6 +107,10 @@ class MailboxError(Exception):
 
 class AmbiguousMail(MailboxError):
     pass
+
+
+class UnverifiedMail(MailboxError):
+    """Mail came that names the site as its sender, but nothing proved that it is from there."""
 
 
 # --- what the user saved ------------------------------------------------------------
@@ -304,29 +309,85 @@ def sender_domain(head: Message) -> str:
     return registrable(domain)
 
 
-_COMMENT = re.compile(r"\([^()]*\)")
-_DOMAIN_OF = {
-    "dkim": re.compile(r"\bheader\.(?:d|i|from)\s*=\s*\"?([^\s;\"]+)", re.I),
-    "spf": re.compile(r"\bsmtp\.(?:mailfrom|helo)\s*=\s*\"?([^\s;\"]+)", re.I),
-    "dmarc": re.compile(r"\bheader\.from\s*=\s*\"?([^\s;\"]+)", re.I),
-}
+MAX_AUTH = 8_000  # a longer header is not read at all: its end could hold a failure
+_PROPERTY = r"\s+([a-z][\w.-]*)\s*=\s*(\S+)"
+_RESULT = re.compile(rf"\s*(dkim|spf|dmarc)(?:\s*/\s*\d+)?\s*=\s*([a-z]+)((?:{_PROPERTY})*)\s*", re.I)
+_PROPERTY_RE = re.compile(_PROPERTY, re.I)
+_FAILED = re.compile(r"\s*(dkim|spf|dmarc)(?:\s*/\s*\d+)?\s*=\s*fail\b", re.I)
+# What a pass must name, and what a failure may name.
+_PROVES = {"dkim": ("header.d", "header.i"), "spf": ("smtp.mailfrom",), "dmarc": ("header.from",)}
+_ABOUT = {"dkim": ("header.d", "header.i", "header.from"), "spf": ("smtp.mailfrom", "smtp.helo"), "dmarc": ("header.from",)}
 
 
-def authentication_failed(head: Message, domain: str) -> bool:
-    """True when the mailbox's server recorded a failed check for this sender domain. A failure
-    that names another domain (a mailing service's second signature) says nothing about it."""
-    for line in head.get_all("Authentication-Results", []):
-        text = str(line)[:4000]
-        while (shorter := _COMMENT.sub(" ", text)) != text:
-            text = shorter
-        for result in text.split(";"):
-            m = re.match(r"\s*(dkim|spf|dmarc)\s*=\s*fail\b", result, re.I)
-            if not m:
-                continue
-            about = _DOMAIN_OF[m[1].lower()].findall(result)
-            if not about or any(registrable(d.rpartition("@")[2].strip("<>").lower()) == domain for d in about):
-                return True
-    return False
+def _auth_results(line: str) -> list[str]:
+    """The header split at its semicolons, without comments; [] when it is malformed.
+
+    The header repeats text the sender chose, such as the envelope address, whose quoted part
+    may hold semicolons and brackets. So quoted text is kept as one word, and a comment with a
+    quote in it (that address again, trying to close the comment early) spoils the whole header.
+    """
+    if len(line) > MAX_AUTH:
+        return []
+    out: list[str] = []
+    depth, quoted, escaped = 0, False, False
+    for ch in line:
+        if escaped:
+            escaped = False
+            if quoted:
+                out.append(ch if re.match(r"[\w.@-]", ch) else "_")
+        elif ch == "\\" and (quoted or depth):
+            escaped = True
+        elif quoted:
+            if ch == '"':
+                quoted = False
+            else:
+                out.append(ch if re.match(r"[\w.@-]", ch) else "_")
+        elif ch == '"':
+            if depth:
+                return []
+            quoted = True
+        elif ch == "(":
+            depth += 1
+            out.append(" ")
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return []
+        elif not depth:
+            out.append(ch)
+    return [] if depth or quoted or escaped else "".join(out).split(";")
+
+
+def _domain_in(value: str) -> str:
+    domain = value.strip("<>").rpartition("@")[2].lower()
+    return registrable(domain) if re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)+", domain) else ""
+
+
+def _named(properties: str, names: tuple[str, ...]) -> list[str]:
+    return [_domain_in(value) for name, value in _PROPERTY_RE.findall(properties) if name.lower() in names]
+
+
+def sender_verified(head: Message, domain: str) -> bool:
+    """True when the mailbox's own server recorded that this mail really is from `domain`.
+
+    Only the topmost Authentication-Results header counts: that server adds its own above
+    everything the sender supplied, so any other may be forged. It must hold a dmarc, dkim or
+    spf pass for this very domain (another domain's, such as a mailing service's, proves
+    nothing) and no failure for it. A failure that names no domain counts as one for this domain.
+    """
+    lines = head.get_all("Authentication-Results", [])
+    if not lines or not domain:
+        return False
+    proved = False
+    for result in _auth_results(str(lines[0])):
+        if failed := _FAILED.match(result):
+            about = _named(result[failed.end():], _ABOUT[failed[1].lower()])
+            if not about or domain in about:
+                return False
+        elif (m := _RESULT.fullmatch(result)) and m[2].lower() == "pass":
+            about = _named(m[3], _PROVES[m[1].lower()])
+            proved = proved or (bool(about) and set(about) == {domain})
+    return proved
 
 
 def _systems(allowed_sites: set[str]) -> list[MailSystem]:
@@ -650,13 +711,18 @@ class _Watch:
         self.senders = allowed_senders(sites)
         self.link_sites = allowed_link_sites(sites)
         self.known = set(skip)
+        self.unverified = ""  # the site a mail claimed to be from without proof
         self.waiting: list[_Mail] = []  # qualified, body not read yet (a lost connection can leave some)
 
     def look(self) -> Optional[Verification]:
         for mail in self.mailbox.look(self.since, self.known):
             domain = sender_domain(mail.head)
-            if domain in self.senders and not authentication_failed(mail.head, domain):
+            if domain not in self.senders:
+                continue
+            if sender_verified(mail.head, domain):
                 self.waiting.append(mail)
+            else:
+                self.unverified = domain
         # A job-board system mails for many employers: one that names this company goes first.
         self.waiting.sort(
             key=lambda m: (sender_domain(m.head) in self.own or _mentions(self.company, m.head), m.received, int(m.uid)), reverse=True
@@ -688,7 +754,8 @@ async def wait_for_verification(
     """The code or link that one of `allowed_sites` mailed since then, or None when none came.
 
     `want` limits the search to codes or links; `skip` holds the message_id of mails already used.
-    Raises MailboxError when the mailbox cannot be read or the mail is ambiguous.
+    Raises MailboxError when the mailbox cannot be read, the mail is ambiguous, or the only mail
+    from there could not be verified.
     """
     creds = credentials()
     if creds is None:
@@ -724,6 +791,10 @@ async def wait_for_verification(
     log.info("verification mail: none found")
     if problem is not None:
         raise problem
+    if watch.unverified:
+        raise UnverifiedMail(
+            f"No {want or 'email'} from this site arrived in time: the email could not be verified as coming from {watch.unverified}."
+        )
     return None
 
 

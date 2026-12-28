@@ -10,6 +10,7 @@ switching it on again starts over.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import sqlite3
 from typing import Any, Optional
@@ -158,8 +159,8 @@ async def resolve(company: Company, http: httpx.AsyncClient, budget: Budget) -> 
 
 
 async def run(companies: list[Company], http: httpx.AsyncClient, on_found: Any, budget: Optional[Budget] = None) -> int:
-    """Look for boards, longest-waiting company first; `on_found(company, postings)` for
-    each hit. Returns how many were found."""
+    """Look for boards, longest-waiting company first; `on_found(company, postings)`,
+    plain or async, for each hit. Returns how many were found."""
     budget = budget or Budget(MAX_PROBES)
     waiting = sorted(companies, key=lambda c: str((c.config.get("discovery") or {}).get("checked", "")), reverse=True)
     found = 0
@@ -170,7 +171,9 @@ async def run(companies: list[Company], http: httpx.AsyncClient, on_found: Any, 
             hit = await resolve(waiting.pop(), http, budget)
             if hit:
                 found += 1
-                on_found(*hit)
+                done = on_found(*hit)
+                if inspect.isawaitable(done):
+                    await done
 
     await asyncio.gather(*(worker() for _ in range(WORKERS)))
     return found

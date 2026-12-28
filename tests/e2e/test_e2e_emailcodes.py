@@ -22,7 +22,10 @@ def imap(monkeypatch):
         """Deliver what the practice board "sent"; its senders have no address, so it gets one here."""
         sent = [m for visitor in list(board._visitors.values()) for m in reversed(visitor.emails)]
         for m in sent[len(fake.inbox):]:
-            raw = mail(f"{m['from']} <no-reply@127.0.0.1>", m["subject"], f"Your verification code is\n\n{m['code']}\n")
+            raw = mail(
+                f"{m['from']} <no-reply@127.0.0.1>", m["subject"], f"Your verification code is\n\n{m['code']}\n",
+                auth="mx.example.com; spf=pass smtp.mailfrom=no-reply@127.0.0.1; dmarc=pass header.from=127.0.0.1",
+            )
             fake.inbox.append((100 + len(fake.inbox), datetime.fromisoformat(m["at"].replace("Z", "+00:00")), raw))
 
     fake.on_look = sync

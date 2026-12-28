@@ -332,7 +332,8 @@ class SearchStatus(BaseModel):
     companies_done: int = 0
     jobs_seen: int = 0
     jobs_new: int = 0
-    jobs_matched: int = 0
+    jobs_matched: int = 0  # every open match, counted once all boards are read
+    matched_so_far: int = 0  # open matches at the companies this search has read; ends as jobs_matched
     jobs_scored: int = 0
     errors: list[str] = Field(default_factory=list)  # short, per company
 

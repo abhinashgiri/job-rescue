@@ -197,6 +197,14 @@ const PHASES = {
 export const phaseLabel = (status) =>
   PHASES[status?.phase] || (status?.running ? 'Starting the search' : 'No search has run yet');
 
+/** How far a search has come: its matches show in the list while it is still reading. */
+export function searchLine(status) {
+  if (!status?.running || status.phase !== 'fetching' || !status.companies_total) return phaseLabel(status);
+  const matches = status.matched_so_far || 0;
+  return `Searching: ${formatNumber(status.companies_done)} of ${formatNumber(status.companies_total)} companies, ${
+    formatNumber(matches)} ${matches === 1 ? 'match' : 'matches'} so far`;
+}
+
 /** Any JSON value as readable text (practice-board fields can be nested). */
 export function asText(value) {
   if (value === null || value === undefined) return '';

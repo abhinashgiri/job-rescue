@@ -68,7 +68,7 @@ To check the installation first, without any of this, press **Run system check**
 - The list comes from the owner's own job watcher. Its addresses are guesses until a search has read them. You can narrow it by name, system and status, and switch a whole group on or off.
 - A board that answers "not found" in three searches in a row switches itself off, and the reason shows in the list. A company you remove stays removed.
 - Workday, Eightfold, Oracle, Amazon and SmartRecruiters list thousands of jobs, so they are asked for India only, and all but SmartRecruiters only for software, platform, infrastructure, reliability and DevOps searches. A job that such a cut-short list has not shown for 14 days counts as closed.
-- Workday sites share one rate limit, so they are read slowly. A search over the whole starter list can take ten minutes or more.
+- Workday sites share one rate limit, so they are read slowly. A search over the whole starter list can take ten minutes or more. The practice jobs come first, and each company's matches show as soon as it is read; fit scores follow at the end. A match can still drop out then, when its own page turns out to miss a filter.
 - Add a company by pasting the address of its job board on any of these systems, such as `https://jobs.lever.co/company` or `https://company.wd5.myworkdayjobs.com/en-US/careers`. The app says which system it recognised. Other careers pages are not recognised.
 - Add any single posting with **Add a job by link**. If it is on one of those systems the feed is used; otherwise the page itself is read.
 - Each job gets a role from its title, then the filters run. Jobs that fail are kept under **Filtered out**, with the reasons.
@@ -98,10 +98,10 @@ Site passwords are generated and typed by the app and are never sent to the mode
 
 Many sites email a code or link when an account is created. Under **Settings > Email codes** you can give the app a mailbox (IMAP) so that it reads that one email itself. It is off until you enter a mailbox, pass the test and switch it on.
 
-- It only reads. It looks at the sender, subject and time of the newest messages while an application waits for a code, and opens only those from the site being applied to. The code is never sent to Claude.
+- It only reads. It looks at the sender, subject and time of the newest messages while an application waits for a code, and opens only those that your mail provider marks as really coming from the site being applied to (or its job-board system). Otherwise you are asked as before. The code is never sent to Claude.
 - The password can open your whole mailbox, so use an app password (Gmail needs 2-Step Verification for one) or a mailbox kept for job hunting. It is stored with your other secrets, in server mode on the server.
 - It must be the mailbox that gets mail for the address in your profile.
-- When it is not sure (unknown sender, several codes, one box per digit), it asks you as before. It has not been tried with a real mailbox or a real site's email yet.
+- When it is not sure (unknown or unverified sender, several codes, one box per digit), it asks you as before. It has not been tried with a real mailbox or a real site's email yet.
 
 ## Autopilot
 

@@ -4,6 +4,9 @@ Only one run acts on the browser at a time: it holds the turn. A run that waits 
 parks: it keeps its tab and its state and passes the turn on, so the next application can
 start. After the reply it waits for the turn again, ahead of applications that have not
 started yet.
+
+All tabs share one set of cookies, so two applications to one employer on one site would
+disturb each other's sign-in and draft. The second is not started until the first is over.
 """
 
 from __future__ import annotations
@@ -15,10 +18,12 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .. import attention, config, db, llm, repo, tracker
-from ..models import ACTIVE_STATUSES, PendingRequest
+from ..models import ACTIVE_STATUSES, Job, PendingRequest
 from . import runlog
 from .agent import AnthropicModelClient, ApplyAgent, ModelClient, RunResult
+from .answerscope import normalise_company
 from .browser import BrowserError, BrowserSession, SharedBrowser
+from .sites import host_of
 from .tools import RunEnded, UserReply
 
 log = logging.getLogger(__name__)
@@ -52,9 +57,14 @@ class ApplyError(ValueError):
 class _Run:
     """One application's task and its line to the user (the executor's UserChannel)."""
 
-    def __init__(self, application_id: int, manager: "ApplyManager") -> None:
+    def __init__(self, application_id: int, job: Job, manager: "ApplyManager") -> None:
         self.id = application_id
         self.manager = manager
+        self.company = job.company
+        # Whose sign-in and draft it uses. The full host: that is how far a site's session usually reaches.
+        self.account = (normalise_company(job.company), host_of(job.apply_url or job.url))
+        self.started = False  # it has had the turn, so it may have a session open on the site
+        self.told_why = False  # the user can see why it has not started
         self.browser: Optional[BrowserSession] = None
         self.task: Optional[asyncio.Task[None]] = None
         self.pending: Optional[PendingRequest] = None
@@ -178,7 +188,7 @@ class ApplyManager:
             raise ApplyError(f'Upload a resume to the "{track.name}" role first.', 400)
         settings = config.get_settings()
         app = repo.create_application(job_id, track.id, mode or settings.apply_mode, settings.dry_run, origin=origin)
-        run = self._runs[app.id] = _Run(app.id, self)
+        run = self._runs[app.id] = _Run(app.id, job, self)
         run.task = asyncio.create_task(self._run(run), name=f"application-{app.id}")
         return app.id
 
@@ -295,14 +305,32 @@ class ApplyManager:
         elif not self._queued:
             return
         elif self.parked() < config.get_settings().max_parked:
-            waiter = self._queued.popleft()
+            waiter = self._next_queued()
+            if waiter is None:  # every one waits for another application, whose end brings the next look
+                return
+            self._queued.remove(waiter)
         else:  # a reply brings the next look; so does this timer, in case the limit is raised
             if self._recheck is not None:
                 self._recheck.cancel()
             self._recheck = asyncio.get_running_loop().call_later(_BLOCKED_RECHECK_SECONDS, self._next_turn)
             return
         self._acting = waiter.run
-        waiter.go.set_result(None)
+        waiter.run.started = True
+        if not waiter.go.done():  # cancelled a moment ago: its task passes the turn on
+            waiter.go.set_result(None)
+
+    def _next_queued(self) -> Optional[_Waiter]:
+        """The oldest queued one whose site account no started application is using."""
+        in_use = {run.account for run in self._runs.values() if run.started}
+        for waiter in self._queued:
+            run = waiter.run
+            if run.account not in in_use:
+                return waiter
+            if not run.told_why:
+                run.told_why = True
+                repo.add_event(run.id, "note", f"Waits until your other application at {run.company} is finished, "
+                                               "because both use the same site account.")
+        return None
 
     # --- internals -----------------------------------------------------------------
 

@@ -4,12 +4,13 @@ import csv
 import io
 import sqlite3
 import sys
+import time
 import types
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from jobrescue import config, db, llm, pricing, repo, scoring, tracker
+from jobrescue import autopilot, config, db, llm, pricing, repo, scoring, tracker
 from jobrescue.models import FitScore, Profile, Settings
 from test_core_support import FAKE_KEY, add_job, client, manager, rematches, runner  # noqa: F401
 
@@ -329,3 +330,34 @@ def test_notifications_from_the_environment(client, monkeypatch):
     r = client.get("/api/notifications")
     assert r.json() == {"configured": ["ntfy"], "saved": [], "notify_new_matches": False}
     assert "asha-example-topic" not in r.text
+
+
+@pytest.fixture
+def time_zone(monkeypatch):
+    def use(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield use
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_today_starts_at_midnight_in_the_zone_of_tz(time_zone):
+    now = datetime(2026, 12, 28, 19, 0, tzinfo=timezone.utc)  # 00:30 on the 29th in India
+    for name, expected in (("UTC", "2026-12-28T00:00:00Z"), ("Asia/Kolkata", "2026-12-28T18:30:00Z"),
+                           ("America/New_York", "2026-12-28T05:00:00Z")):
+        time_zone(name)
+        assert tracker.start_of_today(now) == expected
+    summer = datetime(2026, 7, 1, 12, tzinfo=timezone.utc)
+    assert tracker.start_of_today(summer) == "2026-07-01T04:00:00Z"  # New York, daylight saving
+
+
+def test_daily_limit_and_budget_share_one_today(monkeypatch):
+    monkeypatch.setattr(tracker, "start_of_today", lambda: "2026-12-28T18:30:00Z")
+    for started, tokens in (("2026-12-28T18:29:59Z", 5), ("2026-12-28T18:30:00Z", 70)):
+        app = repo.create_application(add_job(title=started), None, "review", True, origin="autopilot").id
+        repo.update_application(app, input_tokens=tokens)
+        with db.session() as conn:
+            conn.execute("UPDATE applications SET started_at = ? WHERE id = ?", (started, app))
+    assert (autopilot.started_today(), tracker.tokens_today()) == (1, 70)

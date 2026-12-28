@@ -9,14 +9,22 @@ import socketserver
 import threading
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 USER, PASSWORD = "asha.rao@example.com", "example-mail-password"
 VALUES = {"imap_host": "imap.example.com", "imap_user": USER, "imap_password": PASSWORD}
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
-def mail(sender, subject="Verify your email", text=None, html=None, headers=(), attach=None):
+def mail(sender, subject="Verify your email", text=None, html=None, headers=(), attach=None, auth="pass"):
+    """`auth` is the Authentication-Results header the receiving server puts on top: "pass" for one
+    that vouches for the sender's domain, None for no header. Ones in `headers` go below it."""
     message = EmailMessage()
+    if auth == "pass":
+        domain = parseaddr(sender)[1].rpartition("@")[2]
+        auth = f"mx.example.com; spf=pass (ok) smtp.mailfrom=bounce@{domain}; dmarc=pass (p=NONE) header.from={domain}"
+    if auth is not None:
+        message["Authentication-Results"] = auth
     message["From"], message["To"], message["Subject"] = sender, USER, subject
     for name, value in headers:
         message[name] = value

@@ -229,6 +229,24 @@ test('the API key leaves the page once it is saved', { skip }, async () => {
   assert.equal(JSON.stringify(dom.window.localStorage).includes('sk-ant'), false);
 });
 
+test('while a search reads boards, progress shows and the list follows without a request per company', { skip }, async () => {
+  const old = db['GET /search/status'];
+  db['GET /search/status'] = { ...old, companies_total: 258, companies_done: 37, matched_so_far: 12, jobs_matched: 0 };
+  await go('#/setup'); await go('#/jobs');
+  assert.equal($('.searchinfo [role=status]').textContent, 'Searching: 37 of 258 companies, 12 matches so far');
+  assert.doesNotMatch($('.counts').textContent, /matched/);
+  const lists = () => calls.filter((c) => c.key === 'GET /jobs').length;
+  calls.length = 0;
+  globalThis.EventSource.last.on.jobs({ data: '{"changed":9,"matched_so_far":9}' });
+  await wait(400);
+  assert.equal(lists(), 1);
+  for (let i = 0; i < 4; i += 1) { globalThis.EventSource.last.on.jobs({ data: '{"changed":1}' }); await wait(300); }
+  assert.equal(lists(), 1);
+  await wait(2200);
+  assert.equal(lists(), 2);
+  db['GET /search/status'] = old;
+});
+
 test('server errors show as a message', { skip }, async () => {
   await go('#/jobs');
   db['GET /search/status'] = { ...db['GET /search/status'], running: false, phase: 'done', finished_at: now };

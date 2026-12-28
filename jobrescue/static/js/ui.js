@@ -26,9 +26,9 @@ function useMounted() {
 /**
  * Load data, and load it again when one of `topics` fires. Late replies to an older
  * request are dropped. Data from the previous key is cleared when `deps` change
- * unless `keep` is set.
+ * unless `keep` is set. Events reload at most once per `gapMs`.
  */
-export function useLoad(load, deps = [], { topics = [], when = null, pollMs = 0, keep = false } = {}) {
+export function useLoad(load, deps = [], { topics = [], when = null, pollMs = 0, keep = false, gapMs = 0 } = {}) {
   const { hub } = useApp();
   const mounted = useMounted();
   const [state, setState] = useState({ data: null, error: '', loading: true });
@@ -60,7 +60,7 @@ export function useLoad(load, deps = [], { topics = [], when = null, pollMs = 0,
   }, deps);
   useEffect(() => {
     if (!topics.length) return undefined;
-    const soon = coalesce(reload);
+    const soon = coalesce(reload, 250, gapMs);
     const off = hub.on(topics, (topic, hint) => {
       if (!whenRef.current || whenRef.current(hint)) soon();
     });

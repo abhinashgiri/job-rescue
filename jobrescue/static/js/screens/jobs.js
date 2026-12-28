@@ -3,13 +3,14 @@ import {
   TextField, TextArea, SelectField, Command,
 } from '../ui.js';
 import {
-  formatPay, formatScore, formatAgo, formatNumber, statusInfo, applyModeInfo, phaseLabel, systemName, isActive, browserWords, localDay,
+  formatPay, formatScore, formatAgo, formatNumber, statusInfo, applyModeInfo, searchLine, systemName, isActive, browserWords, localDay,
 } from '../format.js';
 import { safeUrl, linkUrl, linkSite } from '../url.js';
 import { trackReady } from '../state.js';
 
 const VIEWS = [['matches', 'Matches'], ['saved', 'Saved'], ['applied', 'Applied'], ['filtered', 'Filtered out'], ['hidden', 'Hidden'], ['all', 'All']];
 const PAGE = 50;
+const LIST_GAP_MS = 3000; // a search reports every company; the list follows at most this often
 // Notes the server uses to mark a role the user set by hand; shown by the role selector instead.
 const PINS = ['role chosen by you', 'added by hand'];
 const EMPTY = {
@@ -35,15 +36,16 @@ function SearchPanel({ status, onStarted }) {
   const { api } = useApp();
   const s = status.data;
   const running = Boolean(s?.running);
+  const reading = running && s.phase === 'fetching';
   const counts = s && [
-    [s.companies_done, `of ${formatNumber(s.companies_total)} companies`], [s.jobs_seen, 'roles read'],
-    [s.jobs_new, 'new'], [s.jobs_matched, 'matched'], [s.jobs_scored, 'scored'],
-  ];
+    !reading && [s.companies_done, `of ${formatNumber(s.companies_total)} companies`], [s.jobs_seen, 'roles read'], [s.jobs_new, 'new'],
+    !reading && [running ? s.matched_so_far || 0 : s.jobs_matched, 'matched'], !reading && [s.jobs_scored, 'scored'],
+  ].filter(Boolean);
   return html`<section class="search" aria-label="Search">
     <${ActionButton} kind="primary" disabled=${running} busyText="Starting…"
       onAct=${async () => { onStarted(await api.runSearch()); }}>${running ? 'Searching…' : 'Search now'}<//>
     <div class="searchinfo">
-      <p role="status">${phaseLabel(s)}${!running && s?.finished_at ? ` ${formatAgo(s.finished_at)}` : ''}</p>
+      <p role="status" aria-live=${reading ? 'off' : 'polite'}>${searchLine(s)}${!running && s?.finished_at ? ` ${formatAgo(s.finished_at)}` : ''}</p>
       ${running && html`<progress max=${Math.max(1, s.companies_total)} value=${s.companies_done} aria-label="Companies read"></progress>`}
       ${s && (running || s.finished_at) && html`<p class="counts">${counts.map(([n, text]) => html`<span key=${text}><b>${formatNumber(n)}</b> ${text}</span>`)}</p>`}
       ${s?.errors?.length > 0 && html`<details><summary>${s.errors.length === 1 ? '1 board had a problem' : `${s.errors.length} boards had a problem`}</summary>
@@ -173,7 +175,7 @@ const Bullets = ({ title, items }) => (items?.length ? html`<div><h4>${title}</h
 
 function JobDetail({ id, tracks, onChanged, back }) {
   const { api, toast, serverMode } = useApp();
-  const load = useLoad(() => api.job(id), [id], { topics: ['jobs', 'application'] });
+  const load = useLoad(() => api.job(id), [id], { topics: ['jobs', 'application'], gapMs: LIST_GAP_MS });
   const [applying, setApplying] = useState(false);
   const [recording, setRecording] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -265,7 +267,7 @@ export function Jobs({ route }) {
   const status = useLoad(() => api.searchStatus(), [], { topics: ['search'], pollMs: searching ? 4000 : 0 });
   useEffect(() => { setSearching(Boolean(status.data?.running)); }, [status.data?.running]);
   const jobs = useLoad(() => api.jobs({ view, q: query.trim(), track_id: track, limit: PAGE, offset: page * PAGE }),
-    [view, query, track, page], { topics: ['jobs', 'application'], keep: true });
+    [view, query, track, page], { topics: ['jobs', 'application'], keep: true, gapMs: LIST_GAP_MS });
   useEffect(() => {
     if (q === query) return undefined;
     const timer = setTimeout(() => { setPage(0); setQuery(q); }, 300);

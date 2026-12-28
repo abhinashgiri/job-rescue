@@ -77,3 +77,23 @@ def test_autopilot_queues_the_best_up_to_the_daily_limit(rig, monkeypatch):
         rig.call("POST", f"/api/applications/{app['id']}/cancel")
     assert all(a["status"] in OVER for a in rig.get("/api/applications")) and rig.submissions() == []
     assert rig.get("/api/autopilot")["state"] == "blocked"
+
+
+def test_two_applications_to_one_employer_go_one_after_the_other(rig):
+    rig.set_up()
+    rig.call("PUT", "/api/filters", json={"title_exclude": []})  # Nimbus also looks for a manager
+    everything = rig.get("/api/jobs?view=all")["items"]
+    rig.jobs = {job["url"].rsplit("/", 1)[-1]: job for job in everything}
+    slugs = (FIRST, "nimbus-engineering-manager", SECOND)
+    first, same, other = [rig.apply(slug) for slug in slugs]
+    # The practice board is one host: another employer's application starts, the same employer's waits.
+    rig.until(lambda: {a["id"] for a in rig.get("/api/inbox")} == {first, other}, "two applications in the inbox")
+    waiting = rig.application(same)
+    assert waiting["status"] == "queued" and len(rig.browsers) == 2
+    assert [e["message"] for e in waiting["events"] if e["kind"] == "note"] == [
+        "Waits until your other application at Nimbus Freight (practice) is finished, because both use the same site account."
+    ]
+    assert rig.run(first)["status"] == "filled_not_submitted"
+    assert rig.run(same)["status"] == "filled_not_submitted" and len(rig.browsers) == 3
+    assert all(slugs[1] in url for op, url in rig.browser.log if op == "goto")
+    assert rig.run(other)["status"] == "filled_not_submitted"

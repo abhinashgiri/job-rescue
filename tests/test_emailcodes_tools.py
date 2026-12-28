@@ -106,6 +106,16 @@ async def test_unclear_mail_goes_to_the_user(imap, text, reason):
     assert "111222" not in json.dumps(model.requests, default=str) and "fill" not in browser.names()
 
 
+@pytest.mark.parametrize("call", [FILL, OPEN])
+async def test_unverified_mail_goes_to_the_user(imap, call):
+    switch_on()
+    imap.add(mail("no-reply@greenhouse.io", f"Private {CODE}", f"Your code is {CODE}", f'<a href="{LINK}">Verify email</a>', auth=None))
+    app, browser, model = await run([call])
+    said = result_texts(model)[0]
+    assert "the email could not be verified as coming from greenhouse.io" in said and "request_user_action" in said
+    assert CODE not in everything(app, model) and "fill" not in browser.names() and ("goto", LINK) not in browser.actions
+
+
 async def test_wrong_fields_are_refused_before_the_mailbox_is_read(imap):
     switch_on()
     page = FakePage(url=URL, elements=[

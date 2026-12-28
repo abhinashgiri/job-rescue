@@ -77,11 +77,36 @@ async def test_only_the_newest_fifteen_are_looked_at(imap):
     assert await wait() is None
 
 
-async def test_failed_authentication_and_lookalikes_are_ignored(imap):
-    imap.add(mail("no-reply@acme.example", "A", CODE, headers=[("Authentication-Results", "mx; dkim=fail header.d=acme.example")]))
+GOOD = "mx.example.com; dkim=pass header.d=acme.example"
+
+
+async def test_lookalikes_are_ignored(imap):
     imap.add(mail("no-reply@acme.example.evil.example", "A", CODE))
     imap.add(mail('"no-reply@acme.example" <x@evil.example>', "A", CODE))
     assert await wait() is None and not imap.said("BODY.PEEK[]")
+
+
+@pytest.mark.parametrize("auth,below", [
+    (None, []),
+    ("mx.example.com; dkim=fail header.d=acme.example", []),
+    ("mx.example.com; dkim=pass header.d=mailer.example", []),
+    ("mx.example.com; spf=pass smtp.mailfrom=evil.example; dkim=none", [("Authentication-Results", GOOD)]),  # forged below
+])
+async def test_mail_without_proof_is_not_opened(imap, caplog, auth, below):
+    caplog.set_level(logging.DEBUG)
+    imap.add(mail("no-reply@acme.example", "Private 482913", CODE, auth=auth, headers=below))
+    with pytest.raises(ec.UnverifiedMail) as err:
+        await wait(want="code")
+    assert str(err.value) == (
+        "No code from this site arrived in time: the email could not be verified as coming from acme.example."
+    )
+    assert not imap.said("BODY.PEEK[]") and "482913" not in caplog.text
+
+
+async def test_mail_without_proof_does_not_hide_the_real_one(imap):
+    imap.add(mail("no-reply@acme.example", "A", CODE, auth=GOOD, headers=[("Authentication-Results", "x; dkim=fail")]), age_s=9)
+    imap.add(mail("no-reply@acme.example", "A", "Your code is 999888", auth=None))
+    assert (await wait()).value == "482913"
 
 
 async def test_a_shared_sender_that_names_this_company_goes_first(imap):
