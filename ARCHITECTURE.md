@@ -69,9 +69,11 @@ job-rescue/
     matching.py      SOURCES  track assignment + hard filters + pay/experience parsing
     scoring.py       SOURCES  Claude fit score (structured output)
     search.py        SOURCES  SearchRunner: fetch -> upsert -> match -> score
+    services.py      CORE     singletons: get_search_runner(), get_apply_manager()
     apply/           APPLY    browser.py (Playwright), snapshot.js, tools.py, agent.py,
                               manager.py, prompts.py, secrets_tool.py, fake.py (test doubles)
-    demo/            APPLY    demo job board + forms served under /demo (router.py, templates)
+    demo/            DEMO     practice job board + forms served under /demo (router.py,
+                              data.py, templates); also owns sources/demo.py
     static/          FRONTEND index.html, app.js, styles.css, vendor/
   tests/             each owner adds tests for their part: test_core_*.py,
                      test_sources_*.py, test_apply_*.py
@@ -80,13 +82,27 @@ job-rescue/
 Owners write only inside their own paths. FOUNDATION files are frozen: if you need a
 change there, make the smallest additive change, and list it in your final report.
 
+`config.base_url()` is where the app is served (`JOBRESCUE_BASE_URL`, set by `__main__`
+from the port); practice-board job URLs are `{base_url}/demo/jobs/{slug}`.
+
+CORE owns `jobrescue/services.py`: `get_search_runner()` and `get_apply_manager()`
+return process-wide singletons (lazy import), and tests replace them with stubs.
+
+SOURCES provides `search.ensure_seeded()` (inserts `sources/seed_companies.json` and,
+when `settings.include_demo_board`, the demo company `ats="demo", token="practice"`)
+and `search.rematch_all()` (re-runs track assignment + filters over stored open jobs;
+CORE calls it after filters or tracks change). CORE calls `ensure_seeded()` at startup.
+
+DEMO owns `jobrescue/demo/` and the one file `jobrescue/sources/demo.py` (the adapter
+that lists the practice board's jobs). `demo/data.py` exposes `DEMO_JOBS`.
+
 Cross-module wiring that CORE needs from the others (import lazily inside functions so
 the app still boots if a module is mid-construction):
 
 - `jobrescue.search.SearchRunner` (SOURCES)
 - `jobrescue.sources.detect.detect_board(url) -> BoardRef | None` (SOURCES)
 - `jobrescue.apply.manager.ApplyManager` (APPLY)
-- `jobrescue.demo.router.router` (APPLY), mounted at `/demo`
+- `jobrescue.demo.router.router` (DEMO), mounted at `/demo`
 
 ## Data directory
 
@@ -217,9 +233,13 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 | POST `/api/applications/{id}/cancel` | -> `Application` |
 | GET `/api/answers` | -> `[Answer]` |
 | PUT `/api/answers/{id}` / DELETE `/api/answers/{id}` | `{question, answer, scope}` |
+| GET `/api/accounts` | -> `[{id, host, email, created_at}]` (accounts the agent created on employer sites) |
+| POST `/api/accounts/{id}/reveal` | -> `{password}` (read from the local secret store; local UI only) |
+| DELETE `/api/accounts/{id}` | -> `{ok}` (forgets the record and the stored password) |
+| GET `/api/demo/submissions` | -> `[{id, job_slug, fields, files, created_at}]` (what the practice board received) |
 | GET `/api/events` | Server-Sent Events: `event: <topic>` + `data: <json>`; topics `search`, `jobs`, `application`, `ping` |
 | GET `/files/screenshots/{name}` | image |
-| `/demo/...` | built-in practice job board (APPLY) |
+| `/demo/...` | built-in practice job board (DEMO) |
 | `/` | the single-page UI (FRONTEND) |
 
 The server binds to 127.0.0.1 only and rejects requests whose `Host` header is not a

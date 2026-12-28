@@ -30,6 +30,11 @@ def data_dir() -> Path:
     return path
 
 
+def base_url() -> str:
+    """Where this app is served (used to build links to the built-in practice board)."""
+    return os.environ.get("JOBRESCUE_BASE_URL", f"http://127.0.0.1:{DEFAULT_PORT}").rstrip("/")
+
+
 def db_path() -> Path:
     return data_dir() / "jobrescue.db"
 
