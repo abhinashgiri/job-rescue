@@ -1,0 +1,128 @@
+// Pure display helpers. They return plain strings; screens render them as text.
+
+const SYSTEMS = {
+  greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby',
+  smartrecruiters: 'SmartRecruiters', demo: 'Practice board', other: 'Other',
+};
+export const systemName = (ats) => SYSTEMS[ats] || String(ats || '');
+
+export function formatNumber(value, locale) {
+  const n = Number(value);
+  return Number.isFinite(n) ? new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(n) : '';
+}
+
+export function formatMoney(value, currency = '') {
+  if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return '';
+  const code = String(currency || '').toUpperCase();
+  return `${code} ${formatNumber(value, code === 'INR' ? 'en-IN' : 'en-US')}`.trim();
+}
+
+/** "INR 28,00,000 to 35,00,000 a year", or "" when pay is unknown. */
+export function formatPay(pay) {
+  if (!pay || typeof pay !== 'object') return '';
+  const has = (n) => n !== null && n !== undefined;
+  if (!has(pay.min) && !has(pay.max)) return '';
+  const period = { year: ' a year', month: ' a month', hour: ' an hour' }[pay.period] || '';
+  if (has(pay.min) && has(pay.max) && pay.min !== pay.max) {
+    return `${formatMoney(pay.min, pay.currency)} to ${formatMoney(pay.max, pay.currency).replace(/^[A-Z]+ /, '')}${period}`;
+  }
+  if (has(pay.min) && has(pay.max)) return `${formatMoney(pay.min, pay.currency)}${period}`;
+  return has(pay.min)
+    ? `from ${formatMoney(pay.min, pay.currency)}${period}`
+    : `up to ${formatMoney(pay.max, pay.currency)}${period}`;
+}
+
+const VERDICTS = { strong: 'Strong fit', good: 'Good fit', stretch: 'Stretch', poor: 'Poor fit' };
+export function formatScore(fit) {
+  if (!fit || fit.score === null || fit.score === undefined) return { score: '', verdict: 'Not scored', tone: 'none' };
+  return {
+    score: String(Math.round(fit.score)),
+    verdict: VERDICTS[fit.verdict] || 'Scored',
+    tone: VERDICTS[fit.verdict] ? fit.verdict : 'none',
+  };
+}
+
+export function formatDate(iso) {
+  const date = iso ? new Date(iso) : null;
+  if (!date || Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+export function formatAgo(iso, now = Date.now()) {
+  const time = iso ? new Date(iso).getTime() : NaN;
+  if (Number.isNaN(time)) return '';
+  const minutes = Math.round((now - time) / 60000);
+  if (minutes < 1) return 'just now';
+  const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (minutes < 60) return plural(minutes, 'minute');
+  if (minutes < 60 * 24) return plural(Math.round(minutes / 60), 'hour');
+  const days = Math.round(minutes / 1440);
+  return days < 60 ? plural(days, 'day') : plural(Math.round(days / 30), 'month');
+}
+
+export const ACTIVE = ['queued', 'running', 'needs_answer', 'needs_action', 'ready_to_submit', 'submitting'];
+export const YOUR_TURN = ['needs_answer', 'needs_action', 'ready_to_submit'];
+export const isActive = (status) => ACTIVE.includes(status);
+export const isYourTurn = (status) => YOUR_TURN.includes(status);
+
+const STATUSES = {
+  queued: ['Waiting to start', 'claude'],
+  running: ['Claude is filling', 'claude'],
+  needs_answer: ['Needs your answer', 'you'],
+  needs_action: ['Needs you in the browser', 'you'],
+  ready_to_submit: ['Ready for your approval', 'you'],
+  submitting: ['Submitting', 'claude'],
+  submitted: ['Submitted', 'good'],
+  filled_not_submitted: ['Filled, not submitted', 'quiet'],
+  failed: ['Failed', 'bad'],
+  cancelled: ['Cancelled', 'quiet'],
+};
+export function statusInfo(status) {
+  const [label, tone] = STATUSES[status] || [String(status || '').replaceAll('_', ' ') || 'Unknown', 'quiet'];
+  return { label, tone };
+}
+
+/** What happened, in words, once an application has ended. "" while it is active. */
+export function outcomeText(app) {
+  switch (app?.status) {
+    case 'submitted': return 'The application was submitted. Look for a confirmation email from the employer.';
+    case 'filled_not_submitted':
+      return app.dry_run
+        ? 'The form was filled, and nothing was submitted because dry run was on. To send real applications, turn dry run off in Settings, then apply again.'
+        : 'The form was filled but not submitted.';
+    case 'failed': return 'The application stopped before it was submitted.';
+    case 'cancelled': return 'You cancelled this application. It was not submitted.';
+    default: return '';
+  }
+}
+
+export function applyModeInfo(settings) {
+  if (settings?.dry_run !== false) {
+    return { key: 'dry', title: 'Dry run', text: 'fills the form, sends nothing' };
+  }
+  if (settings.apply_mode === 'auto') {
+    return { key: 'auto', title: 'Auto', text: 'submits without stopping' };
+  }
+  return { key: 'review', title: 'Review', text: 'stops before the final submit for your OK' };
+}
+
+const SOURCES = {
+  profile: 'Your profile', resume: 'Your resume', answer_bank: 'Saved answer', user: 'You, just now',
+  generated: 'Written by Claude: read before you approve', secret: 'Stored password', file: 'File',
+};
+export const sourceLabel = (source) => SOURCES[source] || String(source || '');
+
+const PHASES = {
+  fetching: 'Reading company job boards', matching: 'Checking your filters',
+  scoring: 'Scoring fit with Claude', done: 'Search finished', error: 'Search stopped with an error',
+};
+export const phaseLabel = (status) =>
+  PHASES[status?.phase] || (status?.running ? 'Starting the search' : 'No search has run yet');
+
+/** Any JSON value as readable text (practice-board fields can be nested). */
+export function asText(value) {
+  if (value === null || value === undefined) return '';
+  if (Array.isArray(value)) return value.map(asText).join(', ');
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}

@@ -1,0 +1,60 @@
+[
+  {
+    "id": "11111111-2222-4333-8444-555555555555",
+    "text": "Platform Engineer",
+    "categories": {
+      "location": "Pune",
+      "allLocations": [
+        "Pune",
+        "Hyderabad"
+      ],
+      "commitment": "Full-time",
+      "team": "Infra",
+      "department": "Engineering"
+    },
+    "country": "IN",
+    "descriptionPlain": "Run our clusters.",
+    "lists": [
+      {
+        "text": "Requirements",
+        "content": "<li>4 years of experience</li><li>Kubernetes</li>"
+      }
+    ],
+    "additionalPlain": "Say hello.",
+    "hostedUrl": "https://jobs.lever.co/tidepool-labs/11111111-2222-4333-8444-555555555555",
+    "applyUrl": "https://jobs.lever.co/tidepool-labs/11111111-2222-4333-8444-555555555555/apply",
+    "workplaceType": "hybrid",
+    "createdAt": 1764547200000,
+    "salaryRange": {
+      "currency": "INR",
+      "interval": "per-year-salary",
+      "min": 3500000,
+      "max": 5000000
+    }
+  },
+  {
+    "id": "11111111-2222-4333-8444-666666666666",
+    "text": "SRE",
+    "categories": {
+      "location": "Remote"
+    },
+    "country": "IN",
+    "workplaceType": "remote",
+    "description": "<div>Keep it <b>up</b>.</div>",
+    "hostedUrl": "https://jobs.lever.co/tidepool-labs/11111111-2222-4333-8444-666666666666"
+  },
+  {
+    "id": "11111111-2222-4333-8444-777777777777",
+    "text": "Odd",
+    "categories": null,
+    "lists": [
+      {
+        "text": null
+      }
+    ],
+    "salaryRange": {
+      "min": "x"
+    },
+    "workplaceType": null
+  }
+]

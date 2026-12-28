@@ -1,0 +1,72 @@
+{
+  "jobs": [
+    {
+      "id": 4100001,
+      "internal_job_id": 55,
+      "title": "Software Engineer II, Backend",
+      "updated_at": "2026-12-10T10:55:28-05:00",
+      "first_published": "2026-12-01T09:00:00+05:30",
+      "requisition_id": "R-7",
+      "location": {
+        "name": "Bengaluru, India"
+      },
+      "absolute_url": "https://job-boards.greenhouse.io/lanternworks/jobs/4100001",
+      "language": "en",
+      "metadata": null,
+      "content": "&lt;p&gt;Build &lt;strong&gt;reliable&lt;/strong&gt; services.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;3+ years of experience&lt;/li&gt;&lt;li&gt;Go &amp;amp; Kafka&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;Salary: ₹30-42 LPA&lt;/p&gt;",
+      "departments": [
+        {
+          "id": 1,
+          "name": "Engineering",
+          "parent_id": null,
+          "child_ids": []
+        }
+      ],
+      "offices": [
+        {
+          "id": 2,
+          "name": "Bengaluru",
+          "location": "Bengaluru, India",
+          "parent_id": null,
+          "child_ids": []
+        }
+      ]
+    },
+    {
+      "id": 4100002,
+      "title": "Site Reliability Engineer",
+      "location": {
+        "name": "Remote - US"
+      },
+      "absolute_url": "https://job-boards.greenhouse.io/lanternworks/jobs/4100002",
+      "pay_input_ranges": [
+        {
+          "min_cents": 15000000,
+          "max_cents": 18000000,
+          "currency_type": "USD",
+          "title": "US",
+          "blurb": ""
+        }
+      ]
+    },
+    {
+      "id": 4100003,
+      "title": "Odd one",
+      "location": null,
+      "content": null,
+      "departments": "x",
+      "offices": [
+        null
+      ],
+      "updated_at": "nonsense"
+    },
+    {
+      "id": null,
+      "title": "No id"
+    },
+    "not a job"
+  ],
+  "meta": {
+    "total": 5
+  }
+}

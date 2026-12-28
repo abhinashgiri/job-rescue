@@ -1,0 +1,71 @@
+{
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "aaaaaaaa-2222-4333-8444-555555555555",
+      "title": "Backend Engineer",
+      "location": "Remote",
+      "secondaryLocations": [
+        {
+          "location": "Bengaluru",
+          "address": {
+            "addressLocality": "Bengaluru",
+            "addressCountry": "India"
+          }
+        }
+      ],
+      "department": "Engineering",
+      "team": "Core",
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "descriptionHtml": "<p>Hi</p>",
+      "descriptionPlain": "Hi there.\n\n\n\nBye.",
+      "publishedAt": "2026-12-05T10:00:00.000+00:00",
+      "employmentType": "FullTime",
+      "address": {
+        "postalAddress": {
+          "addressCountry": "India"
+        }
+      },
+      "jobUrl": "https://jobs.ashbyhq.com/quillstack/aaaaaaaa-2222-4333-8444-555555555555",
+      "applyUrl": "https://jobs.ashbyhq.com/quillstack/aaaaaaaa-2222-4333-8444-555555555555/application",
+      "isListed": true,
+      "compensation": {
+        "compensationTierSummary": "₹40L – ₹55L • 0.1% equity",
+        "compensationTiers": [],
+        "summaryComponents": [
+          {
+            "compensationType": "EquityPercentage",
+            "interval": "NONE",
+            "currencyCode": null,
+            "minValue": 0.1,
+            "maxValue": 0.2
+          },
+          {
+            "compensationType": "Salary",
+            "interval": "1 YEAR",
+            "currencyCode": "INR",
+            "minValue": 4000000,
+            "maxValue": 5500000
+          }
+        ]
+      }
+    },
+    {
+      "title": "Hybrid Role",
+      "location": "Chennai",
+      "isRemote": true,
+      "workplaceType": "Hybrid",
+      "jobUrl": "https://jobs.ashbyhq.com/quillstack/bbbbbbbb-2222-4333-8444-555555555555"
+    },
+    {
+      "id": "hidden",
+      "title": "Unlisted",
+      "isListed": false,
+      "jobUrl": "https://jobs.ashbyhq.com/quillstack/hidden"
+    },
+    {
+      "title": null
+    }
+  ]
+}

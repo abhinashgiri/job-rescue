@@ -1,0 +1,40 @@
+{
+  "limit": 100,
+  "offset": 0,
+  "totalFound": 2,
+  "content": [
+    {
+      "id": "744000000000001",
+      "uuid": "cccccccc-2222-4333-8444-555555555555",
+      "jobAdId": "dddddddd-2222-4333-8444-555555555555",
+      "name": "DevOps Engineer",
+      "refNumber": "REF1",
+      "company": {
+        "identifier": "Marigold",
+        "name": "Marigold Retail"
+      },
+      "releasedDate": "2026-12-15T19:36:42.346Z",
+      "location": {
+        "city": "Bengaluru",
+        "region": "KA",
+        "country": "in",
+        "remote": false,
+        "hybrid": true
+      },
+      "department": {
+        "id": "1",
+        "label": "Cloud"
+      },
+      "experienceLevel": {
+        "id": "mid_senior_level"
+      },
+      "ref": "https://api.smartrecruiters.com/v1/companies/Marigold/postings/744000000000001",
+      "visibility": "PUBLIC"
+    },
+    {
+      "id": "744000000000002",
+      "name": "Store Lead",
+      "location": null
+    }
+  ]
+}

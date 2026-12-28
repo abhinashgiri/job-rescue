@@ -1,0 +1,26 @@
+{
+  "id": "744000000000001",
+  "name": "DevOps Engineer",
+  "postingUrl": "https://jobs.smartrecruiters.com/Marigold/744000000000001-devops-engineer",
+  "applyUrl": "https://jobs.smartrecruiters.com/Marigold/744000000000001-devops-engineer?oga=true",
+  "jobAd": {
+    "sections": {
+      "companyDescription": {
+        "title": "Company Description",
+        "text": "<p>We sell plants.</p>"
+      },
+      "jobDescription": {
+        "title": "Job Description",
+        "text": "<ul><li>Run AWS</li></ul>"
+      },
+      "qualifications": {
+        "title": "Qualifications",
+        "text": "<p>9+ years of experience. CTC ₹20-28 LPA</p>"
+      },
+      "videos": {
+        "title": "Videos",
+        "urls": []
+      }
+    }
+  }
+}

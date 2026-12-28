@@ -1,0 +1,119 @@
+// REST client. Adds the X-JobRescue header to every state-changing request and
+// turns every failure into an ApiError whose message can be shown to the user.
+
+export class ApiError extends Error {
+  constructor(message, status = 0) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+/** FastAPI sends a string for app errors and a list for validation errors. */
+export function errorMessage(payload, status) {
+  const detail = payload && typeof payload === 'object' ? payload.detail : undefined;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail.length) {
+    return detail.map((item) => {
+      if (!item || typeof item !== 'object') return String(item);
+      const where = (Array.isArray(item.loc) ? item.loc : [])
+        .filter((part) => part !== 'body' && part !== 'query').join(' ').replaceAll('_', ' ');
+      const what = String(item.msg || 'is not valid');
+      return where ? `${where}: ${what}` : what;
+    }).join('; ');
+  }
+  if (status === 404) return 'Job Rescue could not find that. It may have been deleted.';
+  return `The app returned an error (${status}). Check the terminal where Job Rescue is running.`;
+}
+
+export function queryString(params) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : '';
+}
+
+export function createApi(fetchImpl = (...args) => globalThis.fetch(...args)) {
+  async function request(method, path, { body, form, query } = {}) {
+    const headers = { Accept: 'application/json' };
+    const init = { method, headers };
+    if (method !== 'GET') headers['X-JobRescue'] = '1';
+    if (form) {
+      init.body = form; // the browser sets the multipart boundary itself
+    } else if (method !== 'GET' && method !== 'DELETE') {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body ?? {});
+    }
+    let response;
+    try {
+      response = await fetchImpl(`/api${path}${queryString(query)}`, init);
+    } catch {
+      throw new ApiError('Job Rescue is not responding. Check that it is still running in your terminal.', 0);
+    }
+    const text = await response.text();
+    let payload = null;
+    let parsed = true;
+    if (text) {
+      try { payload = JSON.parse(text); } catch { parsed = false; }
+    }
+    if (!response.ok) throw new ApiError(errorMessage(payload, response.status), response.status);
+    if (!parsed) throw new ApiError('The app sent a reply this page could not read.', response.status);
+    return payload;
+  }
+
+  const get = (path, query) => request('GET', path, { query });
+  const post = (path, body) => request('POST', path, { body });
+  const put = (path, body) => request('PUT', path, { body });
+  const del = (path) => request('DELETE', path);
+
+  return {
+    request,
+    health: () => get('/health'),
+    settings: () => get('/settings'),
+    saveSettings: (patch) => put('/settings', patch),
+    saveKey: (key) => put('/settings/api-key', { api_key: key }),
+    deleteKey: () => del('/settings/api-key'),
+    testKey: () => post('/settings/test-key'),
+    profile: () => get('/profile'),
+    saveProfile: (profile) => put('/profile', profile),
+    profileFromResume: (trackId) => post('/profile/from-resume', { track_id: trackId }),
+    tracks: () => get('/tracks'),
+    createTrack: (track) => post('/tracks', track),
+    saveTrack: (id, track) => put(`/tracks/${id}`, track),
+    deleteTrack: (id) => del(`/tracks/${id}`),
+    uploadResume: (id, file) => {
+      const form = new FormData();
+      form.append('file', file);
+      return request('POST', `/tracks/${id}/resume`, { form });
+    },
+    filters: () => get('/filters'),
+    saveFilters: (filters) => put('/filters', filters),
+    companies: () => get('/companies'),
+    addCompany: (company) => post('/companies', company),
+    setCompanyEnabled: (id, enabled) => put(`/companies/${id}`, { enabled }),
+    deleteCompany: (id) => del(`/companies/${id}`),
+    runSearch: () => post('/search/run'),
+    searchStatus: () => get('/search/status'),
+    jobs: (query) => get('/jobs', query),
+    job: (id) => get(`/jobs/${id}`),
+    setJobState: (id, state) => post(`/jobs/${id}/state`, { user_state: state }),
+    scoreJob: (id) => post(`/jobs/${id}/score`),
+    addJobUrl: (url, trackId) => post('/jobs/add-url', trackId ? { url, track_id: trackId } : { url }),
+    apply: (id, body) => post(`/jobs/${id}/apply`, body),
+    applications: () => get('/applications'),
+    application: (id) => get(`/applications/${id}`),
+    answerApplication: (id, answer, remember) => post(`/applications/${id}/answer`, { answer, remember }),
+    resumeApplication: (id) => post(`/applications/${id}/resume`),
+    submitApplication: (id) => post(`/applications/${id}/submit`),
+    cancelApplication: (id) => post(`/applications/${id}/cancel`),
+    answers: () => get('/answers'),
+    saveAnswer: (id, { question, answer, scope }) => put(`/answers/${id}`, { question, answer, scope }),
+    deleteAnswer: (id) => del(`/answers/${id}`),
+    accounts: () => get('/accounts'),
+    revealAccount: (id) => post(`/accounts/${id}/reveal`),
+    deleteAccount: (id) => del(`/accounts/${id}`),
+    demoSubmissions: () => get('/demo/submissions'),
+  };
+}
