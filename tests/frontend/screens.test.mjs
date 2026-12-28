@@ -34,6 +34,7 @@ const db = {
   'POST /jobs/5/apply': application,
   'GET /applications': [application],
   'GET /applications/9': application,
+  'GET /notifications': { configured: [], saved: ['telegram_bot_token'], notify_new_matches: false },
   'GET /answers': [{ id: 1, question: EVIL, answer: 'Yes', scope: 'global', created_at: now }],
   'GET /accounts': [{ id: 3, host: 'jobs.example.com', email: 'asha.rao@example.com', created_at: now }],
   'POST /accounts/3/reveal': { password: 'example-only-password' },
@@ -45,7 +46,10 @@ let dom;
 const wait = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms));
 const text = () => dom.window.document.body.textContent;
 const $ = (selector) => dom.window.document.querySelector(selector);
-const button = (label) => [...dom.window.document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(label));
+const button = (label) => {
+  const all = [...dom.window.document.querySelectorAll('button')];
+  return all.find((b) => b.textContent.trim() === label) || all.find((b) => b.textContent.trim().startsWith(label));
+};
 async function go(hash) { dom.window.location.hash = hash; await wait(); }
 async function click(label) { const b = button(label); assert.ok(b, `button ${label}`); b.click(); await wait(); }
 function type(el, value) { el.value = value; el.dispatchEvent(new dom.window.Event('input', { bubbles: true })); }
@@ -230,6 +234,165 @@ test('server errors show as a message', { skip }, async () => {
   await go('#/setup'); await go('#/jobs');
   await click('Search now');
   assert.match($('.toast.error').textContent, /No stub for POST \/search\/run/);
+});
+
+// --- tracking, batch apply, costs, alerts ---------------------------------------------
+
+const body = (key) => JSON.parse(calls.find((c) => c.key === key).body);
+const labelled = (label) => [...dom.window.document.querySelectorAll('input, select, textarea')]
+  .find((el) => el.getAttribute('aria-label') === label || el.labels?.[0]?.textContent.trim() === label);
+const change = async (el, value) => { el.value = value; el.dispatchEvent(new dom.window.Event('change', { bubbles: true })); await wait(); };
+const update = async (list) => { db['GET /applications'] = list; globalThis.EventSource.last.on.application({ data: '{}' }); await wait(400); };
+
+test('the tracker sends only what changed, and keeps edits through a refetch', { skip }, async () => {
+  const old = db['GET /applications/9'];
+  const done = { ...old, status: 'submitted', pending: null, stage: 'applied', stage_updated_at: now, notes: 'Referred', next_step: '', follow_up_on: '',
+    model: 'claude-opus-5-6', input_tokens: 1000, cache_read_tokens: 500, estimated_cost: 1.234 };
+  db['GET /applications/9'] = done;
+  await go('#/setup'); await go('#/applications/9');
+  assert.match($('.usage').textContent, /1,500 tokens read, 50 written/);
+  assert.match($('.usage').textContent, /About \$1\.23 \(estimate from token counts; your Claude Console has the real figure\)/);
+  assert.equal(labelled('Notes').value, 'Referred');
+  assert.equal(button('Save tracking').disabled, true);
+  await change(labelled('Stage'), 'interview');
+  type(labelled('Next step'), 'Call on Friday');
+  type(labelled('Follow up on'), '2027-01-08');
+  db['GET /applications/9'] = { ...done, notes: 'Changed elsewhere' };
+  globalThis.EventSource.last.on.application({ data: '{"id":9}' });
+  await wait(400);
+  assert.equal(labelled('Next step').value, 'Call on Friday');
+  assert.equal(labelled('Notes').value, 'Changed elsewhere');
+  db['PUT /applications/9/tracking'] = done;
+  calls.length = 0;
+  await click('Save tracking');
+  assert.deepEqual(body('PUT /applications/9/tracking'), { stage: 'interview', next_step: 'Call on Friday', follow_up_on: '2027-01-08' });
+  assert.equal(button('Save tracking').disabled, true);
+  db['GET /applications/9'] = { ...done, estimated_cost: null };
+  await go('#/setup'); await go('#/applications/9');
+  assert.match($('.usage').textContent, /No cost estimate for this model/);
+  db['GET /applications/9'] = old;
+});
+
+test('the applications list: queue order, spend, filters, stage and CSV', { skip }, async () => {
+  const old = db['GET /applications'];
+  const base = { ...application, pending: null, filled: [], events: [], model: 'claude-opus-5-6', stage: '', notes: '', next_step: '', follow_up_on: '', cache_read_tokens: 0, estimated_cost: 0.5 };
+  await go('#/applications');
+  await update([
+    { ...base, id: 14, status: 'queued', input_tokens: 0, output_tokens: 0, estimated_cost: 0, job: { ...base.job, title: 'Third' } },
+    { ...base, id: 13, status: 'queued', input_tokens: 0, output_tokens: 0, estimated_cost: 0, job: { ...base.job, title: 'Second' } },
+    { ...base, id: 12, status: 'submitted', stage: 'applied', follow_up_on: '2020-01-01', next_step: EVIL, job: { ...base.job, title: 'Sent one' } },
+    { ...base, id: 11, status: 'failed', model: 'mystery', estimated_cost: null, job: { ...base.job, title: 'Odd one' } },
+    { ...base, id: 10, status: 'failed', started_at: '2020-01-01T00:00:00Z', estimated_cost: 99, job: { ...base.job, title: 'Old one' } },
+  ]);
+  const rows = () => [...dom.window.document.querySelectorAll('tbody tr')].map((r) => r.textContent);
+  assert.match(rows()[0], /Third.*Number 2 in the queue/s);
+  assert.match(rows()[1], /Second.*Next in the queue/s);
+  assert.match(rows()[2], /Follow-up due/);
+  assert.match(rows()[3], /no estimate/);
+  assert.match($('.spend').textContent, /Last 30 days: about \$0\.50 for 1 application .*estimate from token counts.*1 more used a model without a known price/s);
+  assert.equal($('a[download]').getAttribute('href'), '/api/applications/export.csv');
+  noInjection();
+  await click('Show it');
+  assert.equal(rows().length, 1);
+  await change(labelled('Show'), '');
+  type(labelled('Search applications'), 'odd');
+  await wait();
+  assert.equal(rows().length, 1);
+  type(labelled('Search applications'), '');
+  await wait();
+  db['PUT /applications/12/tracking'] = {};
+  calls.length = 0;
+  await change(labelled('Stage of Sent one'), 'offer');
+  assert.deepEqual(body('PUT /applications/12/tracking'), { stage: 'offer' });
+  await update(old);
+});
+
+test('batch apply: choose, confirm with the mode, then a summary', { skip }, async () => {
+  const old = db['GET /jobs'];
+  const at = (id, patch) => ({ ...job, id, title: `Job ${id}`, ...patch });
+  db['GET /jobs'] = { items: [at(21), at(22, { title: EVIL }), at(23, { application_id: 9, application_status: 'running' })], total: 3 };
+  await go('#/setup'); await go('#/jobs?view=matches');
+  assert.equal(button('Apply to selected (0)').disabled, true);
+  assert.equal(labelled('Select Job 23 at Example').disabled, true);
+  labelled('Select Job 21 at Example').click();
+  await wait();
+  assert.ok(button('Apply to selected (1)'));
+  await click('Select all on this page');
+  calls.length = 0;
+  await click('Apply to selected (2)');
+  assert.match($('.batch').textContent, /Apply to 2 jobs\?.*Dry run: only the final submit is held back.*one at a time/s);
+  assert.equal(calls.some((c) => c.method === 'POST'), false);
+  db['POST /jobs/apply-batch'] = { queued: [30], skipped: [{ job_id: 22, reason: `No resume ${EVIL}` }] };
+  await click('Start 2 dry runs');
+  assert.deepEqual(body('POST /jobs/apply-batch'), { job_ids: [21, 22], mode: 'review' });
+  assert.match($('.batchresult').textContent, /1 application added to the queue, 1 skipped/);
+  assert.ok($('.batchresult li').textContent.includes(`${EVIL}, Example: No resume ${EVIL}`));
+  assert.ok(button('Apply to selected (0)'));
+  noInjection();
+  db['GET /jobs'] = old;
+});
+
+test('a duplicate is announced first and needs "Apply again anyway"', { skip }, async () => {
+  const old = db['GET /jobs/5'];
+  db['GET /jobs/5'] = { ...old, duplicate_warning: 'You already applied for this job on 2026-12-01.' };
+  await go('#/setup'); await go('#/jobs/5?view=all');
+  await click('Apply');
+  assert.match($('.duplicate').textContent, /You already applied for this job on 2026-12-01/);
+  assert.equal(button('Start dry run'), undefined);
+  calls.length = 0;
+  await click('Apply again anyway');
+  assert.deepEqual(body('POST /jobs/5/apply'), { track_id: 1, mode: 'review', again: true });
+  db['GET /jobs/5'] = old;
+});
+
+test('an application made by hand can be recorded', { skip }, async () => {
+  await go('#/setup'); await go('#/jobs/5?view=all');
+  await click('I applied myself');
+  type(labelled('Date you applied'), '2026-12-01');
+  type(labelled('Notes'), 'By email');
+  await wait();
+  db['POST /applications/manual'] = application;
+  calls.length = 0;
+  await click('Record it');
+  assert.deepEqual(body('POST /applications/manual'), { job_id: 5, applied_on: '2026-12-01', notes: 'By email' });
+  assert.equal(dom.window.location.hash, '#/applications/9');
+});
+
+test('settings: scoring model, token budget, and alerts that are write-only', { skip }, async () => {
+  await go('#/settings');
+  assert.match(text(), /claude-haiku-5-5 costs much less.*It is your choice/);
+  type(labelled('Model for fit scores and reading resumes'), ' claude-haiku-5-5 ');
+  type(labelled('Daily token budget for applications'), '2000000');
+  await wait();
+  db['PUT /settings'] = settings;
+  calls.length = 0;
+  await click('Save settings');
+  const sent = body('PUT /settings');
+  assert.equal(sent.scoring_model, 'claude-haiku-5-5');
+  assert.equal(sent.daily_token_budget, 2000000);
+  assert.equal('notify_new_matches' in sent, false);
+
+  assert.equal(button('Send a test').disabled, true);
+  assert.equal(labelled('Telegram bot token').placeholder, 'Saved. Type to replace it');
+  assert.equal(labelled('ntfy topic').type, 'password');
+  type(labelled('ntfy topic'), 'asha-example-topic');
+  await wait();
+  db['PUT /notifications'] = { configured: ['ntfy'], saved: ['ntfy_topic'], notify_new_matches: false };
+  await click('Save alerts');
+  assert.deepEqual(body('PUT /notifications'), { ntfy_topic: 'asha-example-topic' });
+  assert.equal(labelled('ntfy topic').value, '');
+  assert.equal(dom.window.document.documentElement.outerHTML.includes('asha-example-topic'), false);
+  assert.match($('.channels').textContent, /Set up: ntfy\./);
+  db['POST /notifications/test'] = { ok: true };
+  await click('Send a test');
+  assert.ok(calls.some((c) => c.key === 'POST /notifications/test'));
+  calls.length = 0;
+  labelled('Tell me about new matches').click();
+  await wait();
+  assert.deepEqual(body('PUT /settings'), { notify_new_matches: true });
+  calls.length = 0;
+  await click('Remove');
+  assert.deepEqual(body('PUT /notifications'), { ntfy_topic: '' });
 });
 
 // --- server mode: the same page, mounted again behind the login -------------------------

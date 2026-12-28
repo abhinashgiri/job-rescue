@@ -7,7 +7,7 @@ import logging
 
 from fastapi import HTTPException
 
-from .. import repo, services
+from .. import repo, services, tracker
 from ..models import Application, Job, Track
 
 log = logging.getLogger(__name__)
@@ -24,6 +24,9 @@ def require_job(job_id: int) -> Job:
     job = repo.get_job(job_id)
     if job is None:
         raise HTTPException(404, "Job not found.")
+    found = tracker.find_duplicate(job)
+    if found is not None:
+        job.duplicate_warning = tracker.duplicate_message(job, found)
     return job
 
 

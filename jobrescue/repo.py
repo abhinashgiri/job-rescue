@@ -6,10 +6,11 @@ short-lived connection, so they are safe to call from any task.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any, Iterable, Optional
 
-from . import db, events
+from . import config, db, events, pricing
 from .models import (
     Answer,
     Application,
@@ -65,6 +66,7 @@ def row_to_company(row: sqlite3.Row) -> Company:
         ats=row["ats"],
         token=row["token"],
         careers_url=row["careers_url"],
+        config=db.loads(row["config"], {}) or {},
         enabled=bool(row["enabled"]),
         source=row["source"],
         last_ok_at=row["last_ok_at"],
@@ -81,12 +83,14 @@ def list_companies(enabled_only: bool = False) -> list[Company]:
 
 
 def upsert_company(company: Company) -> Company:
-    """Insert, or return the existing row with the same (ats, token)."""
+    """Insert, or return the existing row with the same (ats, token). An existing row
+    keeps its values, except that an empty config takes the new one."""
     with db.session() as conn:
         conn.execute(
-            "INSERT INTO companies (name, ats, token, careers_url, enabled, source) VALUES (?,?,?,?,?,?) "
-            "ON CONFLICT(ats, token) DO NOTHING",
-            (company.name, company.ats, company.token, company.careers_url, int(company.enabled), company.source),
+            "INSERT INTO companies (name, ats, token, careers_url, enabled, source, config) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(ats, token) DO UPDATE SET config = excluded.config WHERE companies.config = '{}'",
+            (company.name, company.ats, company.token, company.careers_url, int(company.enabled), company.source,
+             db.dumps(company.config)),
         )
         row = conn.execute("SELECT * FROM companies WHERE ats = ? AND token = ?", (company.ats, company.token)).fetchone()
     return row_to_company(row)
@@ -199,7 +203,18 @@ def row_to_application(row: sqlite3.Row) -> Application:
         filled=[FilledField.model_validate(f) for f in db.loads(row["filled"], [])],
         steps=row["steps"],
         input_tokens=row["input_tokens"],
+        cache_read_tokens=row["cache_read_tokens"],
         output_tokens=row["output_tokens"],
+        model=row["model"],
+        estimated_cost=pricing.estimate(
+            row["model"], row["input_tokens"], row["cache_read_tokens"], row["output_tokens"]
+        ),
+        # Ones submitted before stages existed have none stored.
+        stage=row["stage"] or ("applied" if row["status"] == "submitted" else ""),
+        stage_updated_at=row["stage_updated_at"],
+        notes=row["notes"],
+        next_step=row["next_step"],
+        follow_up_on=row["follow_up_on"],
         job=job,
     )
 
@@ -210,9 +225,26 @@ FROM applications a LEFT JOIN jobs j ON j.id = a.job_id
 """
 
 
-def list_applications() -> list[Application]:
+_STAGE_SQL = "CASE WHEN a.stage = '' AND a.status = 'submitted' THEN 'applied' ELSE a.stage END"
+
+
+def list_applications(*, stage: str = "", status: str = "", q: str = "") -> list[Application]:
+    where, params = ["1 = 1"], []  # type: list[str], list[Any]
+    if stage:
+        where.append(f"{_STAGE_SQL} = ?")
+        params.append(stage)
+    if status:
+        where.append("a.status = ?")
+        params.append(status)
+    if q.strip():
+        pattern = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%"
+        columns = ("j.title", "j.company", "j.location", "a.notes", "a.next_step")
+        where.append("(" + " OR ".join(rf"{c} LIKE ? ESCAPE '\'" for c in columns) + ")")
+        params += [pattern] * len(columns)
     with db.session() as conn:
-        rows = conn.execute(APPLICATION_SELECT + " ORDER BY a.id DESC").fetchall()
+        rows = conn.execute(
+            APPLICATION_SELECT + f" WHERE {' AND '.join(where)} ORDER BY a.id DESC", params
+        ).fetchall()
     return [row_to_application(r) for r in rows]
 
 
@@ -241,13 +273,24 @@ def get_application(application_id: int, *, with_events: bool = False) -> Option
     return app
 
 
-def create_application(job_id: int, track_id: Optional[int], mode: str, dry_run: bool) -> Application:
+def create_application(
+    job_id: int,
+    track_id: Optional[int],
+    mode: str,
+    dry_run: bool,
+    *,
+    model: Optional[str] = None,
+    status: str = "queued",
+) -> Application:
+    """`model` defaults to the one in Settings."""
     ts = db.now()
+    model = config.get_settings().model if model is None else model
+    stage, stage_ts = ("applied", ts) if status == "submitted" else ("", "")
     with db.session() as conn:
         cur = conn.execute(
-            "INSERT INTO applications (job_id, track_id, status, mode, dry_run, started_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (job_id, track_id, "queued", mode, int(dry_run), ts, ts),
+            "INSERT INTO applications (job_id, track_id, status, mode, dry_run, started_at, updated_at, model, "
+            "stage, stage_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (job_id, track_id, status, mode, int(dry_run), ts, ts, model, stage, stage_ts),
         )
         application_id = cur.lastrowid
     app = get_application(application_id)
@@ -258,6 +301,7 @@ def create_application(job_id: int, track_id: Optional[int], mode: str, dry_run:
 
 _APPLICATION_COLUMNS = {
     "status", "summary", "error", "pending", "filled", "steps", "input_tokens", "output_tokens", "finished_at",
+    "cache_read_tokens", "model", "stage", "stage_updated_at", "notes", "next_step", "follow_up_on",
 }
 
 
@@ -277,6 +321,11 @@ def update_application(application_id: int, **fields: Any) -> Optional[Applicati
     assignments = ", ".join(f"{name} = ?" for name in fields)
     with db.session() as conn:
         conn.execute(f"UPDATE applications SET {assignments} WHERE id = ?", (*fields.values(), application_id))
+        if fields.get("status") == "submitted":
+            conn.execute(
+                "UPDATE applications SET stage = 'applied', stage_updated_at = ? WHERE id = ? AND stage = ''",
+                (fields["updated_at"], application_id),
+            )
     app = get_application(application_id)
     if app is not None:
         events.publish("application", {"id": app.id, "status": app.status, "job_id": app.job_id})

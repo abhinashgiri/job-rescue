@@ -8,7 +8,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .. import config, db, repo, services
+from .. import config, db, repo, services, tracker
 from ..models import ACTIVE_STATUSES, Application, ApplyMode, Job, Track, UserState
 from .deps import refusal, require_application, require_job
 
@@ -26,6 +26,7 @@ _VIEWS: dict[str, str] = {
     "all": "1 = 1",
 }
 _MAX_LIMIT = 500
+_MAX_BATCH = 50
 
 # Jobs whose application is being created; closes the gap between the check and the insert.
 _starting: set[int] = set()
@@ -52,6 +53,22 @@ class AddUrlIn(BaseModel):
 class ApplyIn(BaseModel):
     track_id: Optional[int] = None
     mode: Optional[ApplyMode] = None
+    again: bool = False  # apply although an earlier application was already submitted
+
+
+class BatchIn(BaseModel):
+    job_ids: list[int]
+    mode: Optional[ApplyMode] = None
+
+
+class Skipped(BaseModel):
+    job_id: int
+    reason: str
+
+
+class BatchResult(BaseModel):
+    queued: list[int]  # application ids
+    skipped: list[Skipped]
 
 
 @router.get("")
@@ -137,24 +154,53 @@ async def score_job(job_id: int) -> Job:
     return require_job(job_id)
 
 
+@router.post("/apply-batch")
+async def apply_batch(body: BatchIn) -> BatchResult:
+    job_ids = list(dict.fromkeys(body.job_ids))
+    if not job_ids:
+        raise HTTPException(422, "Choose at least one job.")
+    if len(job_ids) > _MAX_BATCH:
+        raise HTTPException(422, f"Choose at most {_MAX_BATCH} jobs at a time.")
+    _require_able_to_apply()
+    result = BatchResult(queued=[], skipped=[])
+    for job_id in job_ids:
+        try:
+            result.queued.append(await _start(job_id, ApplyIn(mode=body.mode), batch=True))
+        except HTTPException as exc:
+            result.skipped.append(Skipped(job_id=job_id, reason=str(exc.detail)))
+    return result
+
+
 @router.post("/{job_id}/apply")
 async def apply(job_id: int, body: Optional[ApplyIn] = None) -> Application:
-    body = body or ApplyIn()
+    return require_application(await _start(job_id, body or ApplyIn()))
+
+
+def _require_able_to_apply() -> None:
+    if not config.has_api_key():
+        raise HTTPException(400, "Add your Claude API key under Settings before applying.")
+    if refused := tracker.budget_refusal():
+        raise HTTPException(409, refused)
+
+
+async def _start(job_id: int, body: ApplyIn, *, batch: bool = False) -> int:
+    """Queue one application. In a batch, the same title at the same company also counts as a
+    duplicate while the other one is still queued or running."""
     job = require_job(job_id)
     if job_id in _starting or _has_active_application(job_id):
         raise HTTPException(409, "An application for this job is already in progress.")
+    if not body.again and (found := tracker.find_duplicate(job, include_active=batch)):
+        raise HTTPException(409, tracker.duplicate_message(job, found))
     track = _resume_track(body.track_id if body.track_id is not None else job.track_id)
-    if not config.has_api_key():
-        raise HTTPException(400, "Add your Claude API key under Settings before applying.")
+    _require_able_to_apply()
     manager = services.get_apply_manager()
     _starting.add(job_id)
     try:
-        application_id = await manager.start(job_id, track_id=track.id, mode=body.mode)
+        return await manager.start(job_id, track_id=track.id, mode=body.mode)
     except (ValueError, LookupError) as exc:
         raise refusal(exc, 422, "Could not start this application.") from exc
     finally:
         _starting.discard(job_id)
-    return require_application(application_id)
 
 
 def _has_active_application(job_id: int) -> bool:

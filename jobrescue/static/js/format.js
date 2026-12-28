@@ -175,3 +175,53 @@ export function asText(value) {
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
+
+// --- tracking applications --------------------------------------------------------
+
+export const STAGES = [
+  ['applied', 'Applied'], ['heard_back', 'Heard back'], ['interview', 'Interview'], ['offer', 'Offer'],
+  ['rejected', 'Rejected'], ['withdrawn', 'Withdrawn'],
+];
+
+/** Today as YYYY-MM-DD on this device's calendar. */
+export const localDay = (date = new Date()) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+export const followUpDue = (app, today = localDay()) =>
+  Boolean(app.follow_up_on) && app.follow_up_on <= today && !['rejected', 'withdrawn'].includes(app.stage);
+
+/** A calendar date with no time; read as local, or it can show the day before. */
+export function formatDay(day) {
+  const date = /^\d{4}-\d\d-\d\d$/.test(day || '') ? new Date(`${day}T00:00:00`) : null;
+  return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString(undefined, { dateStyle: 'medium' }) : '';
+}
+
+export function filterApplications(list, { q = '', stage = '' } = {}) {
+  const words = q.trim().toLowerCase();
+  return list.filter((a) => {
+    if (stage === 'none' ? a.stage : stage === 'due' ? !followUpDue(a) : stage && a.stage !== stage) return false;
+    return !words || [a.job?.title, a.job?.company, a.job?.location, a.notes, a.next_step]
+      .some((text) => String(text || '').toLowerCase().includes(words));
+  });
+}
+
+/** Application id -> place in the queue, 1 = next. The oldest one starts first. */
+export function queuePositions(list) {
+  const waiting = list.filter((a) => a.status === 'queued').map((a) => a.id).sort((a, b) => a - b);
+  return new Map(waiting.map((id, i) => [id, i + 1]));
+}
+
+/** Entered by the user, not run by Claude. */
+export const isByHand = (app) => app.status === 'submitted' && !app.model && !app.steps;
+export const tokenCount = (app) => (app.input_tokens || 0) + (app.cache_read_tokens || 0) + (app.output_tokens || 0);
+
+export function formatCost(usd) {
+  if (usd === null || usd === undefined || !Number.isFinite(Number(usd))) return '';
+  return usd > 0 && usd < 0.01 ? 'less than $0.01' : `about $${Number(usd).toFixed(2)}`;
+}
+
+/** Estimated spend of applications started in the last `days`; `unknown` ones have no estimate. */
+export function recentCost(list, days = 30, now = Date.now()) {
+  const recent = list.filter((a) => tokenCount(a) > 0 && now - Date.parse(a.started_at) <= days * 86400000);
+  const known = recent.filter((a) => typeof a.estimated_cost === 'number');
+  return { total: known.reduce((sum, a) => sum + a.estimated_cost, 0), count: recent.length, unknown: recent.length - known.length };
+}

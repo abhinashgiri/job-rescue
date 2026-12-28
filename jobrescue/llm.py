@@ -44,6 +44,11 @@ def model() -> str:
     return config.get_settings().model
 
 
+def scoring_model() -> Optional[str]:
+    """The `model_override` for small reading jobs, or None to use the main model."""
+    return config.get_settings().scoring_model.strip() or None
+
+
 def effort() -> str:
     return config.get_settings().effort
 
@@ -78,11 +83,12 @@ async def structured(
     schema: type[T],
     max_tokens: int = 16000,
     effort_override: Optional[str] = None,
+    model_override: Optional[str] = None,
 ) -> T:
     """One request that returns a validated `schema` instance, or raises LLMError."""
     try:
         response = await client().beta.messages.parse(
-            model=model(),
+            model=model_override or model(),
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": user}],

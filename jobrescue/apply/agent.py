@@ -95,7 +95,8 @@ class ApplyAgent:
             application=application, job=job, track=track, profile=profile, browser=browser, channel=channel
         )
         self.messages: list[dict[str, Any]] = []
-        self._tokens_in = 0
+        self._tokens_in = 0  # without cache reads, which cost far less and are counted apart
+        self._tokens_cached = 0
         self._tokens_out = 0
         self._steps = 0
 
@@ -178,7 +179,8 @@ class ApplyAgent:
             _count(usage, name)
             for name in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
         )
-        self._tokens_in += fresh + read + written
+        self._tokens_in += fresh + written
+        self._tokens_cached += read
         self._tokens_out += out
         runlog.info(
             self.application.id,
@@ -186,7 +188,8 @@ class ApplyAgent:
             f"cache write {written}, out {out}",
         )
         repo.update_application(
-            self.application.id, steps=self._steps, input_tokens=self._tokens_in, output_tokens=self._tokens_out
+            self.application.id, steps=self._steps, input_tokens=self._tokens_in,
+            cache_read_tokens=self._tokens_cached, output_tokens=self._tokens_out,
         )
         return response
 

@@ -1,11 +1,13 @@
 """`python -m jobrescue [--port N] [--no-open]`: serve the app on this computer only.
 
 `--server` (or JOBRESCUE_MODE=server) serves it to other machines instead, behind a login.
+`python -m jobrescue check` tries out every part of the app once and reports what works.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import os
 import socket
@@ -46,7 +48,10 @@ def _port(value: str) -> int:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="python -m jobrescue", description="Run Job Rescue on this computer.")
+    parser = argparse.ArgumentParser(
+        prog="python -m jobrescue", description="Run Job Rescue on this computer.",
+        epilog="`python -m jobrescue check` tries out every part of the app; see `check --help`.",
+    )  # fmt: skip
     parser.add_argument("--port", type=_port, help=f"default {config.DEFAULT_PORT}; in server mode $PORT")
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
     parser.add_argument("--server", action="store_true", help="hosted mode: listen on all addresses, ask for a login")
@@ -129,7 +134,34 @@ def uvicorn_options(server: bool, port: int) -> dict[str, Any]:
     return options
 
 
+def check(argv: list[str]) -> int:
+    """The `check` command; returns the exit code."""
+    from . import selfcheck
+    from .models import SystemCheckOptions
+
+    parser = argparse.ArgumentParser(
+        prog="python -m jobrescue check",
+        description="Try out every part of Job Rescue on this machine. Exits with 1 when something failed.",
+    )
+    parser.add_argument("--no-sources", action="store_true", help="do not contact the job boards")
+    parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    parser.add_argument("--claude", action="store_true", help="also test Claude (uses tokens)")
+    args = parser.parse_args(argv)
+    options = SystemCheckOptions(
+        include_sources=not args.no_sources, include_browser=not args.no_browser, include_claude=args.claude
+    )
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        return asyncio.run(selfcheck.run_in_terminal(options))
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["check"]:
+        sys.exit(check(argv[1:]))
     args = parse_args(argv)
     if args.server:
         os.environ["JOBRESCUE_MODE"] = "server"
@@ -141,7 +173,11 @@ def main(argv: list[str] | None = None) -> None:
     os.environ["JOBRESCUE_BASE_URL"] = url
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
+    from . import logsetup
     from .app import create_app
+
+    if args.server:
+        logsetup.attach_stdout()  # a host shows stdout, and nobody can read the log file there
 
     print(server_banner(args.port) if args.server else banner(url), flush=True)
     server = _Server(uvicorn.Config(create_app(), **uvicorn_options(args.server, args.port)))
@@ -150,6 +186,8 @@ def main(argv: list[str] | None = None) -> None:
         server.run()
     except KeyboardInterrupt:
         pass
+    finally:
+        logsetup.detach_stdout()
 
 
 if __name__ == "__main__":

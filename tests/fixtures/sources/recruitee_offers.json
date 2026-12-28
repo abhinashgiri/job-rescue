@@ -1,0 +1,22 @@
+{
+  "offers": [
+    {
+      "id": 901,
+      "slug": "platform-engineer",
+      "title": "Platform Engineer",
+      "location": "Gurugram, Haryana",
+      "country": "India",
+      "department": "Tech",
+      "remote": false,
+      "careers_url": "https://fernway.recruitee.com/o/platform-engineer",
+      "careers_apply_url": "https://fernway.recruitee.com/o/platform-engineer/c/new",
+      "published_at": "2026-12-01 10:00:00 UTC",
+      "description": "<p>Run the platform.</p>",
+      "requirements": "<ul><li>4+ years of experience</li></ul>"
+    },
+    {
+      "id": null,
+      "title": "No id"
+    }
+  ]
+}

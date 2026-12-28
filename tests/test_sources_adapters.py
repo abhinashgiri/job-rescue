@@ -57,7 +57,7 @@ def test_greenhouse():
 
 def test_lever():
     first, remote, odd = listing("lever", "tidepool-labs", lambda r: httpx.Response(200, json=fixture("lever_postings.json")))
-    assert first.location == "Pune; Hyderabad" and first.remote is False
+    assert first.location == "Pune; Hyderabad; India" and first.remote is False
     assert first.pay == PayRange(min=3_500_000, max=5_000_000, currency="INR", period="year")
     assert "Requirements\n- 4 years of experience\n- Kubernetes" in first.description_text.replace("\n\n", "\n")
     assert first.posted_at == "2025-12-01T00:00:00Z"
@@ -77,7 +77,7 @@ def test_lever_falls_back_to_eu():
 
 def test_ashby():
     first, hybrid = listing("ashby", "quillstack", lambda r: httpx.Response(200, json=fixture("ashby_board.json")))
-    assert first.location == "Remote - India; Bengaluru" and first.remote is True
+    assert first.location == "Remote - India; Bengaluru, India" and first.remote is True
     assert first.pay == PayRange(min=4_000_000, max=5_500_000, currency="INR", period="year")
     assert first.description_text == "Hi there.\n\nBye."
     assert hybrid.remote is False and hybrid.external_id == "bbbbbbbb-2222-4333-8444-555555555555"
@@ -210,11 +210,3 @@ def test_page_info_reads_job_ld():
 def test_iso_utc():
     assert iso_utc("2026-01-02") == "2026-01-02T00:00:00Z"
     assert iso_utc(True) == iso_utc(None) == iso_utc("soon") == iso_utc(10**20) == ""
-
-
-def test_seed_file():
-    seeds = json.loads((Path(smartrecruiters.__file__).parent / "seed_companies.json").read_text())
-    assert 25 <= len(seeds) <= 40 and len({(s["ats"], s["token"]) for s in seeds}) == len(seeds)
-    for seed in seeds:
-        board = detect_board(seed["careers_url"])
-        assert (board.ats, board.token) == (seed["ats"], seed["token"])

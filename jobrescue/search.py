@@ -6,24 +6,28 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import socket
 import sqlite3
 import threading
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from . import config, db, events, matching, repo, scoring
+from . import config, db, events, matching, notify, repo, scoring
 from .llm import LLMError
-from .models import Company, FitScore, Job, JobPosting, SearchStatus
-from .sources import ADAPTERS, SourceError
+from .models import Company, Filters, FitScore, Job, JobPosting, SearchStatus
+from .sources import ADAPTERS, SourceError, discover
 from .sources.base import USER_AGENT, iso_utc, remote_from_text
-from .sources.detect import detect_job, pretty_name
+from .sources.detect import detect_board, detect_job, pretty_name
 from .sources.html import html_to_text, page_info
 
+log = logging.getLogger(__name__)
 SEED_FILE = Path(__file__).parent / "sources" / "seed_companies.json"
 DEMO_COMPANY = Company(name="Practice Board (demo)", ats="demo", token="practice", source="demo")
 # Notes that pin a job to the role the user gave it; matching leaves that role alone.
@@ -31,12 +35,18 @@ ADDED_BY_HAND = "added by hand"  # added by link for a role: the filters are ski
 ROLE_CHOSEN = "role chosen by you"  # role changed on the job: the filters still apply
 
 MAX_FETCHES = 4
+MAX_WORKDAY_FETCHES = 2  # slow sites (see sources/base.py) must not hold up the others
 MAX_SCORERS = 3
 MAX_SCORE_FAILURES = 3  # then stop: a bad key or an outage fails every job the same way
-MAX_DETAILS = 30  # per sweep, for boards whose listing has no descriptions
+MAX_DETAILS = 120  # per sweep, for boards whose listing has no descriptions
+MAX_DETAIL_FAILURES = 3  # per board and sweep
+STALE_DAYS = 14  # a job that a cut-short listing has not shown for this long counts as closed
 NOT_FOUND_LIMIT = 3
 MAX_PAGE_BYTES = 3_000_000
 _NOT_FOUND_KEY = "source_not_found"
+_SEEDED_KEY = "seeded_companies"  # seed entries offered before, so a removed one stays removed
+# Company config keys that replace the filter of the same name for that company.
+_FILTER_OVERRIDES = ("allow_unlevelled", "allow_staff", "require_role_word")
 _match_lock = threading.Lock()  # a rematch must not overwrite a role chosen while it runs
 
 
@@ -49,11 +59,61 @@ class SearchError(ValueError):
 # ----------------------------------------------------------------------------
 
 
+def load_seeds() -> list[Company]:
+    """The starter companies; `group` travels in the config."""
+    companies = []
+    for entry in json.loads(SEED_FILE.read_text("utf-8")):
+        settings = {**entry.get("config", {}), "group": entry.get("group", "")}
+        companies.append(Company(**{**entry, "config": settings, "source": "seed"}))
+    return companies
+
+
+def _add_seeds(seeds: list[Company]) -> None:
+    """Insert starter companies, minding what an existing database already has.
+
+    - The same board: the row stays as it is and only gains the config.
+    - The same company on another board: a row the user added, or one that has been read, wins.
+      An older starter entry that never worked is moved to the new board, on/off choice included.
+    """
+    with db.session() as conn:
+        rows = [repo.row_to_company(r) for r in conn.execute("SELECT * FROM companies").fetchall()]
+        boards = {(c.ats, c.token): c for c in rows}
+        names: dict[str, list[Company]] = {}
+        for row in rows:
+            names.setdefault(discover.slugify(discover.base_name(row.name)), []).append(row)
+        for seed in seeds:
+            known = boards.get((seed.ats, seed.token))
+            if known:
+                if not known.config:
+                    conn.execute("UPDATE companies SET config = ? WHERE id = ?", (db.dumps(seed.config), known.id))
+                continue
+            same = names.get(discover.slugify(discover.base_name(seed.name)), [])
+            if any(c.source != "seed" or c.last_job_count for c in same):
+                continue
+            if same:
+                old = same[0]
+                # Off because its board was never found is not the user's choice.
+                enabled = old.enabled or bool(old.last_error)
+                conn.execute(
+                    "UPDATE companies SET name = ?, ats = ?, token = ?, careers_url = ?, config = ?, enabled = ?, "
+                    "last_error = '' WHERE id = ?",
+                    (seed.name, seed.ats, seed.token, seed.careers_url, db.dumps(seed.config), int(enabled), old.id),
+                )
+                continue
+            conn.execute(
+                "INSERT INTO companies (name, ats, token, careers_url, enabled, source, config) VALUES (?,?,?,?,1,'seed',?)",
+                (seed.name, seed.ats, seed.token, seed.careers_url, db.dumps(seed.config)),
+            )
+
+
 def ensure_seeded() -> None:
-    companies = repo.list_companies()
-    if not any(c.source == "seed" for c in companies):
-        for entry in json.loads(SEED_FILE.read_text("utf-8")):
-            repo.upsert_company(Company(**entry, source="seed"))
+    """Add starter companies this database has not been offered yet, and the practice board."""
+    seeds = load_seeds()
+    offered = set(db.kv_get(_SEEDED_KEY, []) or [])
+    fresh = [s for s in seeds if f"{s.ats}:{s.token}" not in offered]
+    if fresh:
+        _add_seeds(fresh)
+        db.kv_set(_SEEDED_KEY, sorted(offered | {f"{s.ats}:{s.token}" for s in fresh}))
     wanted = config.get_settings().include_demo_board
     if wanted:
         repo.upsert_company(DEMO_COMPANY)
@@ -103,23 +163,31 @@ def _count_not_found(company: Company, reset: bool = False) -> int:
 def _upsert_job(conn: sqlite3.Connection, posting: JobPosting, ts: str) -> bool:
     """Insert or refresh one job; True when it is new. Keeps first_seen_at, user_state,
     fit and, when the listing has none, the description and pay found earlier."""
+    # Places and dates that came from the job's own page outlast the listing's vaguer ones.
+    better = getattr(ADAPTERS.get(posting.ats), "detail_fields", ())
+    keep = {
+        name: f"CASE WHEN {int(name in better)} AND excluded.description_text = '' AND jobs.description_text != '' "
+              f"THEN jobs.{name} ELSE excluded.{name} END"
+        for name in ("location", "remote", "posted_at")
+    }
     known = conn.execute(
         "SELECT 1 FROM jobs WHERE ats = ? AND company_token = ? AND external_id = ?",
         (posting.ats, posting.company_token, posting.external_id),
     ).fetchone()
     conn.execute(
-        """
+        f"""
         INSERT INTO jobs (ats, company, company_token, external_id, title, location, remote, url, apply_url,
                           description_text, department, posted_at, updated_at, pay, raw, first_seen_at, last_seen_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT (ats, company_token, external_id) DO UPDATE SET
-            company = excluded.company, title = excluded.title, location = excluded.location, remote = excluded.remote,
+            company = excluded.company, title = excluded.title, location = {keep['location']},
+            remote = {keep['remote']},
             url = CASE WHEN excluded.description_text = '' THEN jobs.url ELSE excluded.url END,
             apply_url = CASE WHEN excluded.apply_url = '' THEN jobs.apply_url ELSE excluded.apply_url END,
             pay = CASE WHEN excluded.description_text = '' THEN COALESCE(excluded.pay, jobs.pay) ELSE excluded.pay END,
             description_text = CASE WHEN excluded.description_text = '' THEN jobs.description_text
                                     ELSE excluded.description_text END,
-            department = excluded.department, posted_at = excluded.posted_at, updated_at = excluded.updated_at,
+            department = excluded.department, posted_at = {keep['posted_at']}, updated_at = excluded.updated_at,
             raw = excluded.raw, last_seen_at = excluded.last_seen_at, closed_at = ''
         """,
         (
@@ -140,14 +208,15 @@ def _store_listing(company: Company, postings: list[JobPosting]) -> tuple[int, i
         if not conn.execute("SELECT 1 FROM companies WHERE ats = ? AND token = ?", (company.ats, company.token)).fetchone():
             return 0, 0  # the user removed the company while its board was being read
         new = sum(_upsert_job(conn, p, ts) for p in postings)
-        closed: list[int] = []
-        if not getattr(postings, "truncated", False):
-            rows = conn.execute(
-                "SELECT id, external_id FROM jobs WHERE ats = ? AND company_token = ? AND closed_at = ''",
-                (company.ats, company.token),
-            ).fetchall()
-            closed = [r["id"] for r in rows if r["external_id"] not in seen]
-            conn.executemany("UPDATE jobs SET closed_at = ? WHERE id = ?", [(ts, i) for i in closed])
+        rows = conn.execute(
+            "SELECT id, external_id, last_seen_at FROM jobs WHERE ats = ? AND company_token = ? AND closed_at = ''",
+            (company.ats, company.token),
+        ).fetchall()
+        closed = [r["id"] for r in rows if r["external_id"] not in seen]
+        if getattr(postings, "truncated", False):
+            limit = (datetime.now(timezone.utc) - timedelta(days=STALE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            closed = [r["id"] for r in rows if r["external_id"] not in seen and r["last_seen_at"] < limit]
+        conn.executemany("UPDATE jobs SET closed_at = ? WHERE id = ?", [(ts, i) for i in closed])
     return new, len(closed)
 
 
@@ -202,14 +271,30 @@ def set_job_track(job_id: int, track_id: Optional[int]) -> None:
 _CLEAR_STALE_FIT = "UPDATE jobs SET fit = NULL, fit_track_id = NULL WHERE fit IS NOT NULL AND fit_track_id IS NOT track_id"
 
 
+def _company_filters(filters: Filters) -> dict[tuple[str, str], Filters]:
+    """Filters for companies whose config changes one: Amazon levels every title, so one
+    without a level is something else there."""
+    found = {}
+    for company in repo.list_companies():
+        changes = {k: company.config[k] for k in _FILTER_OVERRIDES if isinstance(company.config.get(k), bool)}
+        # A company can only be stricter than the user's own choice.
+        changes = {k: v for k, v in changes.items() if v is (k == "require_role_word")}
+        if changes:
+            found[(company.ats, company.token)] = filters.model_copy(update=changes)
+    return found
+
+
 def _rematch(jobs: list[Job]) -> int:
-    tracks, filters, profile = repo.list_tracks(), config.get_filters(), config.get_profile()
+    tracks, base_filters, profile = repo.list_tracks(), config.get_filters(), config.get_profile()
+    special = _company_filters(base_filters)
     updates = []
     for job in jobs:
+        filters = special.get((job.ats, job.company_token), base_filters)
         if job.track_id is not None and ADDED_BY_HAND in job.filter_notes:
             continue  # the user added this one for that track themselves
         if job.track_id is not None and ROLE_CHOSEN in job.filter_notes:
-            track_id, result = job.track_id, matching.apply_filters(job, filters, profile)
+            chosen = next((t for t in tracks if t.id == job.track_id), None)
+            track_id, result = job.track_id, matching.apply_filters(job, filters, profile, chosen)
             result.notes.insert(0, ROLE_CHOSEN)
         else:
             track_id, result = matching.match_job(job, tracks, filters, profile)
@@ -362,6 +447,10 @@ class SearchRunner:
                 matched = conn.execute("SELECT COUNT(*) FROM jobs WHERE passed_filters = 1 AND closed_at = ''").fetchone()[0]
             self._publish(jobs_matched=matched)
             await self._score_new()
+            try:
+                await notify_new_matches()
+            except Exception as exc:  # an alert must never fail the search
+                log.warning("push alert failed: %s", type(exc).__name__)
             phase = "done"
         except Exception as exc:
             self._status.errors.append(f"The search stopped early: {type(exc).__name__}")
@@ -373,15 +462,24 @@ class SearchRunner:
     # --- fetching ---------------------------------------------------------
 
     async def _fetch_all(self, http: httpx.AsyncClient) -> None:
-        companies = repo.list_companies(enabled_only=True)
+        listed = [c for c in repo.list_companies(enabled_only=True) if c.ats != "manual"]
+        unknown = [c for c in listed if c.ats == "auto"]
+        companies = [c for c in listed if c.ats != "auto"]
         self._publish(companies_total=len(companies))
-        gate = asyncio.Semaphore(MAX_FETCHES)
+        fast, slow = asyncio.Semaphore(MAX_FETCHES), asyncio.Semaphore(MAX_WORKDAY_FETCHES)
 
         async def one(company: Company) -> None:
-            async with gate:
+            async with slow if company.ats == "workday" else fast:
                 await self._fetch_one(company, http)
 
+        def found(company: Company, postings: list[JobPosting]) -> None:
+            self._status.companies_total += 1
+            self._stored(company, postings, *_store_listing(company, postings))
+            self._publish(companies_done=self._status.companies_done + 1)
+
         await asyncio.gather(*(one(c) for c in companies))
+        if unknown:
+            await discover.run(unknown, http, found)
 
     async def _fetch_one(self, company: Company, http: httpx.AsyncClient) -> None:
         try:
@@ -395,12 +493,15 @@ class SearchRunner:
             _record_error(company, error)
             self._status.errors.append(f"{company.name}: {error.message}")
         else:
-            _record_ok(company, len(postings))
-            self._status.jobs_seen += len(postings)
-            self._status.jobs_new += new
-            if new or closed:
-                events.publish("jobs", {"changed": new + closed})
+            self._stored(company, postings, new, closed)
         self._publish(companies_done=self._status.companies_done + 1)
+
+    def _stored(self, company: Company, postings: list[JobPosting], new: int, closed: int) -> None:
+        _record_ok(company, len(postings))
+        self._status.jobs_seen += len(postings)
+        self._status.jobs_new += new
+        if new or closed:
+            events.publish("jobs", {"changed": new + closed})
 
     async def _fill_details(self, http: httpx.AsyncClient) -> int:
         """Fetch descriptions for a few matches whose board does not list them."""
@@ -408,14 +509,24 @@ class SearchRunner:
         if not able:
             return 0
         marks = ",".join("?" * len(able))
-        jobs = _open_jobs(f"AND j.passed_filters = 1 AND j.description_text = '' AND j.ats IN ({marks})", able)[:MAX_DETAILS]
+        jobs = _open_jobs(f"AND j.passed_filters = 1 AND j.description_text = '' AND j.ats IN ({marks})", able)
         gate = asyncio.Semaphore(MAX_FETCHES)
+        configs = _company_configs()
+        failures: Counter[tuple[str, str]] = Counter()
+        left = MAX_DETAILS
 
         async def one(job: Job) -> bool:
+            nonlocal left
+            board = (job.ats, job.company_token)
             async with gate:
+                # One board whose pages cannot be read must not use up the whole allowance.
+                if left <= 0 or failures[board] >= MAX_DETAIL_FAILURES:
+                    return False
+                left -= 1
                 try:
-                    posting = await ADAPTERS[job.ats].fill_details(_as_posting(job), http)  # type: ignore[attr-defined]
+                    posting = await ADAPTERS[job.ats].fill_details(_as_posting(job, configs), http)  # type: ignore[attr-defined]
                 except Exception:
+                    failures[board] += 1
                     return False  # still listed without a description; the next sweep tries again
             _save_details(job.id, posting)
             return True
@@ -470,7 +581,7 @@ class SearchRunner:
         if not job.description_text and hasattr(ADAPTERS.get(job.ats), "fill_details"):
             async with _http_client() as http:
                 try:
-                    posting = await ADAPTERS[job.ats].fill_details(_as_posting(job), http)  # type: ignore[attr-defined]
+                    posting = await ADAPTERS[job.ats].fill_details(_as_posting(job, _company_configs()), http)  # type: ignore[attr-defined]
                 except SourceError:
                     pass
                 else:
@@ -513,18 +624,23 @@ class SearchRunner:
 
     async def _from_board(self, url: str, http: httpx.AsyncClient) -> Optional[JobPosting]:
         """The posting from its board's API, or None to fall back to reading the page."""
-        ref = detect_job(url)
+        ref, board = detect_job(url), detect_board(url)
         adapter = ADAPTERS.get(ref.ats) if ref else None
-        if ref is None or adapter is None:
+        if ref is None or board is None or adapter is None:
             return None
         known = next((c for c in repo.list_companies() if c.ats == ref.ats and c.token.casefold() == ref.token.casefold()), None)
-        company = known or Company(name=pretty_name(ref.token), ats=ref.ats, token=ref.token)
+        company = known or Company(name=board.name or pretty_name(ref.token), ats=ref.ats, token=ref.token, config=board.config)
+        if ref.ats == "smartrecruiters":  # this one job can be in any country
+            company = company.model_copy(update={"config": {**company.config, "country": ""}})
         try:
+            if hasattr(adapter, "fetch_posting"):
+                return await adapter.fetch_posting(url, company, http)
             for posting in await adapter.list_jobs(company, http):
-                ids = (posting.external_id, posting.raw.get("uuid"), posting.raw.get("job_ad_id"))
+                ids = (posting.external_id, posting.raw.get("uuid"), posting.raw.get("job_ad_id"), posting.raw.get("slug"))
                 if ref.external_id in ids:
                     if not posting.description_text and hasattr(adapter, "fill_details"):
                         try:
+                            posting.raw["config"] = company.config
                             posting = await adapter.fill_details(posting, http)
                         except SourceError:
                             pass  # the listing alone is still worth keeping
@@ -534,17 +650,76 @@ class SearchRunner:
         return None
 
 
-def _as_posting(job: Job) -> JobPosting:
-    return JobPosting(**{name: getattr(job, name) for name in JobPosting.model_fields if name != "raw"})
+def _company_configs() -> dict[tuple[str, str], dict[str, Any]]:
+    return {(c.ats, c.token): c.config for c in repo.list_companies()}
+
+
+def _as_posting(job: Job, configs: dict[tuple[str, str], dict[str, Any]]) -> JobPosting:
+    values = {name: getattr(job, name) for name in JobPosting.model_fields if name != "raw"}
+    return JobPosting(**values, raw={"config": configs.get((job.ats, job.company_token), {})})
 
 
 def _save_details(job_id: int, posting: JobPosting) -> None:
     with db.session() as conn:
         conn.execute(
-            "UPDATE jobs SET description_text = ?, url = ?, apply_url = ?, pay = ? WHERE id = ?",
+            "UPDATE jobs SET description_text = ?, url = ?, apply_url = ?, pay = ?, location = ?, remote = ?, posted_at = ? "
+            "WHERE id = ?",
             (posting.description_text, posting.url, posting.apply_url,
-             db.dumps(posting.pay.model_dump()) if posting.pay else None, job_id),
+             db.dumps(posting.pay.model_dump()) if posting.pay else None, posting.location,
+             None if posting.remote is None else int(posting.remote), posting.posted_at, job_id),
         )
+
+
+# ----------------------------------------------------------------------------
+# Push alert after a sweep
+# ----------------------------------------------------------------------------
+
+ALERT_LINES = 5
+
+
+def _alert(jobs: list[Job]) -> tuple[str, str, str]:
+    """(title, body, link) of the one push for these jobs, best fit first."""
+    lines = []
+    for job in jobs[:ALERT_LINES]:
+        fit = f"{job.fit.score}% " if job.fit else ""
+        place = " ".join(job.location.split())[:60]
+        lines.append(f"{fit}{job.title[:90]} at {job.company[:60]}" + (f" ({place})" if place else ""))
+    if len(jobs) > ALERT_LINES:
+        lines.append(f"and {len(jobs) - ALERT_LINES} more")
+    hosts = config.public_hosts() if config.server_mode() else []
+    # The local app has no address a phone could open, so the link is then the best match itself.
+    link = f"https://{hosts[0]}/" if hosts else jobs[0].url
+    return f"{len(jobs)} new job match{'' if len(jobs) == 1 else 'es'}", "\n".join(lines), link
+
+
+async def notify_new_matches() -> list[str]:
+    """One push for all matches not alerted yet; returns the channels that delivered it.
+
+    Every match is settled once. While alerts are off they are settled without a push, so
+    switching alerts on does not send the backlog. After a failed push they stay open and
+    go out with the next search.
+    """
+    jobs = _open_jobs(
+        "AND j.passed_filters = 1 AND j.notified_at = '' AND j.user_state != 'hidden' "
+        "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)"
+    )
+    # "3 Locations" can still turn out to be the wrong places: wait for the details.
+    jobs = [j for j in jobs if j.description_text or not matching.names_no_place(j.location)]
+    if not jobs:
+        return []
+    channels: list[str] = []
+    if config.get_settings().notify_new_matches and notify.configured():
+        floor = config.get_filters().min_fit_score
+        shown = [j for j in jobs if j.ats != "demo" and (j.fit is None or j.fit.score >= floor)]
+        shown.sort(key=lambda j: -(j.fit.score if j.fit else -1))  # stable: newest first within a score
+        if shown:
+            title, body, link = _alert(shown)
+            channels = await notify.send(title, body, link)
+            if not channels:
+                return []
+    with db.session() as conn:
+        conn.executemany("UPDATE jobs SET notified_at = ? WHERE id = ?", [(db.now(), j.id) for j in jobs])
+    return channels
 
 
 def _save_fit(job_id: int, fit: FitScore, track_id: Optional[int]) -> None:

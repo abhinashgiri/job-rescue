@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
-from urllib.parse import parse_qs, unquote, urlsplit
+from typing import Any, Optional
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from .. import config
 from ..models import BoardRef, JobRef
+from . import workday
 
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _GREENHOUSE = {
@@ -17,14 +18,76 @@ _GREENHOUSE = {
 _LEVER = {"jobs.lever.co", "jobs.eu.lever.co", "api.lever.co", "api.eu.lever.co"}
 _ASHBY = {"jobs.ashbyhq.com", "api.ashbyhq.com"}
 _SMART = {"jobs.smartrecruiters.com", "careers.smartrecruiters.com", "api.smartrecruiters.com"}
+_AMAZON = {"amazon.jobs"}
+# Sites that Workable and Recruitee run themselves, not a company's.
+_NOT_A_COMPANY = {"www", "apply", "jobs", "api", "app", "help", "support", "careers", "get", "resources", "docs", "auth"}
+# Eightfold sites on a company's own host, whose links do not always carry ?domain=.
+_EIGHTFOLD_HOSTS = {"explore.jobs.netflix.net": "netflix.com"}
+_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}")
 
 
 def _at(parts: list[str], index: int) -> str:
     return parts[index] if index < len(parts) else ""
 
 
-def _parse(url: str) -> tuple[str, str, str] | None:
-    """(ats, token, external_id or "")."""
+def _new_systems(url: str, host: str, parts: list[str], lower: list[str], query: dict[str, str]) -> tuple[Any, ...] | None:
+    """(ats, token, external_id or "", config) for the systems whose sites sit on many hosts."""
+    sub, _, parent = host.partition(".")
+
+    if host.endswith((".myworkdayjobs.com", ".myworkdaysite.com")):
+        try:
+            found = workday.parse_url(url)
+        except ValueError:
+            return None
+        path = re.sub(r"/apply(?:/.*)?$", "", found["path"])
+        return "workday", found["token"], workday.job_key(path) if path.startswith("/job/") else "", {"url": found["public"]}
+
+    if host == "apply.workable.com":
+        if lower[:1] == ["api"]:
+            parts = parts[lower.index("accounts") + 1:] if "accounts" in lower else []
+            token, job = _at(parts, 0), _at(parts, 2) if _at(parts, 1).lower() == "jobs" else ""
+        else:
+            token, job = _at(parts, 0), _at(parts, 2) if _at(lower, 1) == "j" else ""
+        # "apply.workable.com/j/CODE" does not say whose job it is.
+        return ("workable", token, job) if token and token.lower() not in ("j", "api") else None
+    if parent == "workable.com" and sub not in _NOT_A_COMPANY:
+        return "workable", sub, _at(parts, 1) if _at(lower, 0) in ("j", "jobs") else ""
+
+    if parent == "recruitee.com" and sub not in _NOT_A_COMPANY:
+        return "recruitee", sub, _at(parts, lower.index("o") + 1) if "o" in lower else ""
+
+    domain = query.get("domain", "").lower()
+    if parent == "eightfold.ai" or host in _EIGHTFOLD_HOSTS or (lower[:1] == ["careers"] and _HOST.fullmatch(domain)):
+        if not _HOST.fullmatch(host) or host in ("app.eightfold.ai", "eightfold.ai"):
+            return None
+        domain = domain if _HOST.fullmatch(domain) else _EIGHTFOLD_HOSTS.get(host) or f"{sub}.com"
+        job = _at(parts, 2) if lower[:2] == ["careers", "job"] else query.get("pid", "")
+        job = re.match(r"\d*", job).group(0)  # type: ignore[union-attr]
+        return "eightfold", host, job, {"domain": domain}
+
+    if host.endswith(".oraclecloud.com") and lower[:2] == ["hcmui", "candidateexperience"] and "sites" in lower:
+        rest = parts[lower.index("sites") + 1:]
+        site, job = _at(rest, 0), next((b for a, b in zip(rest, rest[1:]) if a.lower() in ("job", "preview")), "")
+        if not re.fullmatch(r"[\w-]+", site):
+            return None
+        return "oracle", f"{host}/{site}", job if job.isdigit() else "", {"host": host, "site": site}
+
+    if host in _AMAZON:
+        job = next((b for a, b in zip(lower, lower[1:]) if a == "jobs" and b.isdigit()), "")
+        return "amazon", "amazon", job
+    if host == "atlassian.com" and lower[:2] == ["company", "careers"]:
+        return "atlassian", "atlassian", _at(parts, 3) if _at(lower, 2) == "details" else ""
+
+    if host in ("jobs.gem.com", "api.gem.com"):
+        if host.startswith("api."):
+            parts = parts[2:] if lower[:2] == ["job_board", "v0"] else []
+            return ("gem", _at(parts, 0), "") if parts else None
+        return ("gem", _at(parts, 0), _at(parts, 1)) if parts else None
+    return None
+
+
+def _parse(url: str) -> tuple[Any, ...] | None:
+    """(ats, token, external_id or "") and, for some systems, the config their adapter needs."""
     url = (url or "").strip()
     if not url:
         return None
@@ -88,16 +151,39 @@ def _parse(url: str) -> tuple[str, str, str] | None:
     base = urlsplit(config.base_url())
     if (host, port) == ((base.hostname or "").lower(), base.port) and lower[:1] == ["demo"]:
         return "demo", "practice", _at(parts, 2) if _at(lower, 1) == "jobs" else ""
-    return None
+    return _new_systems(url, host, parts, lower, query)
 
 
 def detect_board(url: str) -> Optional[BoardRef]:
     found = _parse(url)
     if not found:
         return None
-    ats, token, _ = found
-    name = "Practice Board (demo)" if ats == "demo" else pretty_name(token)
-    return BoardRef(ats=ats, token=token, name=name)
+    ats, token, _, *extra = found
+    return BoardRef(ats=ats, token=token, name=_board_name(ats, token), config=extra[0] if extra else {})
+
+
+def _board_name(ats: str, token: str) -> str:
+    if ats == "demo":
+        return "Practice Board (demo)"
+    host, _, rest = token.partition("/")
+    if ats == "workday":  # shared hosts name the tenant in the token
+        return pretty_name(rest.split("/")[0] if "/" in rest else host.split(".")[0])
+    if ats in ("eightfold", "oracle"):
+        labels = host.split(".")
+        return pretty_name(labels[-2] if ats == "eightfold" and not host.endswith(".eightfold.ai") else labels[0])
+    return pretty_name(token)
+
+
+def board_url(ats: str, token: str) -> str:
+    """The public page of a board named by its token alone, "" for the other systems."""
+    base = {
+        "greenhouse": "https://boards.greenhouse.io/", "lever": "https://jobs.lever.co/", "ashby": "https://jobs.ashbyhq.com/",
+        "smartrecruiters": "https://careers.smartrecruiters.com/", "workable": "https://apply.workable.com/",
+        "gem": "https://jobs.gem.com/",
+    }.get(ats)
+    if ats == "recruitee":
+        return f"https://{token}.recruitee.com/"
+    return base + quote(token, safe="") if base else ""
 
 
 def detect_job(url: str) -> Optional[JobRef]:

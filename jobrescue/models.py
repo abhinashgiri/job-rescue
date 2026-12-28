@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # ----------------------------------------------------------------------------
 # Settings, profile, answer bank
@@ -26,6 +27,11 @@ class Settings(BaseModel):
     max_agent_steps: int = 80
     search_interval_minutes: int = 0  # 0 = only when the user presses Search
     include_demo_board: bool = True  # show the built-in practice board in search
+    # Model for fit scores and for reading a profile from a resume; "" = same as `model`.
+    scoring_model: str = ""
+    # New applications are refused once today's have used this many tokens; 0 = no limit.
+    daily_token_budget: int = Field(default=0, ge=0)
+    notify_new_matches: bool = False  # push an alert when a search finds new matches
     # Read-only, filled by the API layer; never stored.
     api_key_set: bool = False
     credential_source: str = ""  # "saved" | "environment" | "profile" | ""
@@ -139,6 +145,20 @@ class Filters(BaseModel):
     include_unknown_pay: bool = True
     # Words that must not appear in the title (e.g. "intern", "manager").
     title_exclude: list[str] = Field(default_factory=list)
+    # Levels, read from the title. A word that one of the role's own title keywords contains
+    # ("staff engineer", "engineering manager") is always allowed for that role.
+    allow_unlevelled: bool = True  # titles that name no level ("Software Engineer, Payments")
+    allow_staff: bool = False  # staff, principal, distinguished, fellow, architect
+    allow_junior: bool = False  # junior, associate, level 1, intern, graduate
+    allow_managers: bool = False  # manager, director, head of, vice president
+    # Software titles of another kind (frontend, mobile, QA, data, embedded, sales...).
+    allow_other_disciplines: bool = False
+    # Only titles that name backend / platform / infrastructure / SRE / DevOps / cloud work.
+    require_role_word: bool = False
+    # Patterns (regular expressions, any case) on the title. An include match skips the
+    # title rules above; the job still needs a role.
+    title_include_patterns: list[str] = Field(default_factory=list)
+    title_exclude_patterns: list[str] = Field(default_factory=list)
     # Drop roles that ask for more than this many years (None = no limit).
     max_years_required: Optional[int] = None
     # Only roles first posted/updated within this many days (0 = no limit).
@@ -146,14 +166,31 @@ class Filters(BaseModel):
     # Minimum Claude fit score to show under Matches (0 = show all).
     min_fit_score: int = 0
 
+    @field_validator("title_include_patterns", "title_exclude_patterns")
+    @classmethod
+    def _valid_patterns(cls, patterns: list[str]) -> list[str]:
+        kept = [p.strip() for p in patterns if p.strip()]
+        for pattern in kept:
+            try:
+                re.compile(pattern)
+            except (re.error, OverflowError, RecursionError) as exc:
+                raise ValueError(f'"{pattern}" is not a valid pattern') from exc
+        return kept
 
-Ats = Literal["greenhouse", "lever", "ashby", "smartrecruiters", "demo", "other"]
+
+Ats = Literal[
+    "greenhouse", "lever", "ashby", "smartrecruiters", "workable", "recruitee", "workday", "eightfold", "oracle",
+    "amazon", "atlassian", "gem", "demo", "other",
+    "auto",  # board not known yet; a search looks for it (sources/discover.py)
+    "manual",  # no public feed: never fetched, `careers_url` is a link to check by hand
+]
 
 
 class BoardRef(BaseModel):
     ats: Ats
     token: str
     name: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)  # see Company.config
 
 
 class JobRef(BaseModel):
@@ -168,6 +205,9 @@ class Company(BaseModel):
     ats: Ats
     token: str  # board token / company slug for the ATS API
     careers_url: str = ""
+    # What an adapter needs besides the token (Workday url, Eightfold domain, search
+    # `queries`...), plus `group`, `note` and what discovery found. See ARCHITECTURE.md.
+    config: dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True
     source: Literal["seed", "user", "demo"] = "user"
     last_ok_at: str = ""
@@ -263,6 +303,8 @@ class Job(BaseModel):
     # latest application for this job, if any
     application_id: Optional[int] = None
     application_status: str = ""
+    # Set on single-job responses only: why applying again may be a mistake, "" if it is not.
+    duplicate_warning: str = ""
 
 
 class SearchStatus(BaseModel):
@@ -297,6 +339,10 @@ ApplicationStatus = Literal[
 ]
 
 ACTIVE_STATUSES = ("queued", "running", "needs_answer", "needs_action", "ready_to_submit", "submitting")
+
+
+# What happened after an application went out; "" = not submitted yet.
+Stage = Literal["", "applied", "heard_back", "interview", "offer", "rejected", "withdrawn"]
 
 
 class PendingRequest(BaseModel):
@@ -349,7 +395,48 @@ class Application(BaseModel):
     pending: Optional[PendingRequest] = None
     filled: list[FilledField] = Field(default_factory=list)
     steps: int = 0
-    input_tokens: int = 0
+    input_tokens: int = 0  # without cache reads
+    cache_read_tokens: int = 0
     output_tokens: int = 0
+    model: str = ""  # Claude model it was started with; "" for ones recorded by hand
+    estimated_cost: Optional[float] = None  # USD, worked out on read; None = no known price
+    # the user's own tracking
+    stage: Stage = ""
+    stage_updated_at: str = ""
+    notes: str = ""
+    next_step: str = ""
+    follow_up_on: str = ""  # YYYY-MM-DD
     job: Optional[JobSummary] = None
     events: list[ApplicationEvent] = Field(default_factory=list)
+
+
+# ----------------------------------------------------------------------------
+# System check (see selfcheck.py)
+# ----------------------------------------------------------------------------
+
+CheckStatus = Literal["ok", "warn", "fail", "skipped"]
+
+
+class SystemCheckOptions(BaseModel):
+    include_sources: bool = True
+    include_browser: bool = True
+    include_claude: bool = False  # costs tokens, so only on request
+
+
+class CheckResult(BaseModel):
+    id: str
+    title: str
+    status: CheckStatus
+    detail: str = ""  # one plain line; never a secret, profile data or page text
+    seconds: float = 0
+
+
+class SystemCheckReport(BaseModel):
+    status: Literal["ok", "warn", "fail", ""] = ""  # the worst result so far; "" = nothing yet
+    running: bool = False
+    interrupted: bool = False  # the app stopped before this check finished
+    started_at: str = ""  # "" = never run
+    finished_at: str = ""
+    current: str = ""  # title of the check that is running now
+    options: SystemCheckOptions = Field(default_factory=SystemCheckOptions)
+    checks: list[CheckResult] = Field(default_factory=list)

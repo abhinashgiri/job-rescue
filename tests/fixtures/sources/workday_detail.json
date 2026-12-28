@@ -1,0 +1,18 @@
+{
+  "jobPostingInfo": {
+    "id": "x",
+    "title": "Senior Software Engineer, Platform",
+    "jobReqId": "R1001",
+    "location": "Bangalore",
+    "additionalLocations": [
+      "Hyderabad",
+      "Hosur"
+    ],
+    "country": {
+      "descriptor": "India"
+    },
+    "startDate": "2026-12-20",
+    "remoteType": "Hybrid",
+    "jobDescription": "<p>Own our <b>clusters</b>.</p><ul><li>4+ years of experience</li></ul>"
+  }
+}

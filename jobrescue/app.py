@@ -11,7 +11,7 @@ from typing import AsyncIterator
 
 from fastapi import FastAPI
 
-from . import config, db, repo, services
+from . import config, db, logsetup, repo, selfcheck, services
 from .api import build_router, errors, files
 from .api.deps import seed
 from .api.security import SecurityMiddleware
@@ -68,12 +68,18 @@ async def periodic_search(tick_seconds: float = _TICK_SECONDS) -> None:
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     close_interrupted_applications()
     await seed()
-    ticker = asyncio.create_task(periodic_search(), name="periodic-search")
+    tasks = [asyncio.create_task(periodic_search(), name="periodic-search")]
+    if config.server_mode():
+        tasks.append(asyncio.create_task(logsetup.follow_searches(), name="search-summaries"))
+    if selfcheck.startup_check_wanted():
+        tasks.append(asyncio.create_task(selfcheck.startup_check(), name="startup-check"))
     try:
         yield
     finally:
-        ticker.cancel()
-        await asyncio.gather(ticker, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await selfcheck.shutdown()
         await services.shutdown()
 
 

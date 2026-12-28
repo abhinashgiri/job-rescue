@@ -10,7 +10,7 @@ export function parseRoute(hash) {
 
 // --- live events ---------------------------------------------------------------
 
-export const TOPICS = ['search', 'jobs', 'application'];
+export const TOPICS = ['search', 'jobs', 'application', 'system-check'];
 
 export function createHub() {
   const listeners = new Map(TOPICS.map((topic) => [topic, new Set()]));

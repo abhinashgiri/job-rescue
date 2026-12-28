@@ -141,11 +141,29 @@ _REMOTE_WORDS = {
     "and", "in", "the", "world", "location", "locations", "flexible", "any", "within", "office", "hq", "hybrid",
     "100", "position", "role", "time", "all", "multiple", "various",
 }
+# "Pune, MH, IN" and "IND-Noida"; but "Carmel, IN" is in Indiana.
+_INDIA_CODE = re.compile(r"(?<=[,\s-])(?:IN|IND)\s*$|^IND(?=\s*-)")
+_INDIANA = re.compile(
+    r"\b(?:usa|united states|indiana|indianapolis|fort wayne|carmel|bloomington|evansville|south bend|west lafayette)\b", re.I
+)
+# Workday shows a job in several places as "3 Locations" and names them only on its page.
+_SEVERAL_PLACES = re.compile(r"^\s*(\d+)\s+locations?\s*$", re.I)
 _REMOTE_TEXT = re.compile(r"\b(remote|remotely|anywhere|work from home|wfh|worldwide|distributed)\b", re.I)
 
 
 def _has(place: str, names: Iterable[str]) -> bool:
     return any(f" {name} " in place for name in names)
+
+
+def names_no_place(location: str) -> bool:
+    """True for "3 Locations", which says how many places but not which."""
+    return bool(_SEVERAL_PLACES.match(location))
+
+
+def _spell_country(location: str) -> str:
+    """The job location with a trailing country code for India written out."""
+    parts = location.split(";")
+    return ";".join(p if _INDIANA.search(p) else _INDIA_CODE.sub("India", p) for p in parts)
 
 
 def _place_words(value: str) -> str:
@@ -196,7 +214,11 @@ def _check_location(job: AnyJob, filters: Filters, reasons: list[str], notes: li
     allow_remote = filters.allow_remote or len(places) < len(wanted)
     listed = " or ".join(wanted)
 
-    location = _place_words(job.location)
+    several = _SEVERAL_PLACES.match(job.location)
+    if several and places:
+        notes.append(f"listed for {several[1]} locations; open the posting to see which")
+        return
+    location = _place_words(_spell_country(job.location))
     if any(_place_matches(p, location) for p in places):
         return
 
@@ -280,22 +302,107 @@ def _check_pay(job: AnyJob, filters: Filters, reasons: list[str], notes: list[st
         reasons.append(f"base pay from {_money(annual, currency)} a year is below your floor of {_money(floor, wanted)}")
 
 
-def _age_days(job: AnyJob) -> Optional[float]:
-    for value in (job.posted_at, job.updated_at, getattr(job, "first_seen_at", "")):
-        if not value:
-            continue
-        try:
-            moment = datetime.fromisoformat(value)
-        except ValueError:
-            continue
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - moment) / timedelta(days=1)
-    return None
+def _age_days(value: str) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - moment) / timedelta(days=1))
 
 
-def apply_filters(job: AnyJob, filters: Filters, profile: Profile) -> FilterResult:
-    """Every reason the job fails (plain words for the UI) plus soft notes."""
+def _check_age(job: AnyJob, limit: int, reasons: list[str], notes: list[str]) -> None:
+    posted = _age_days(job.posted_at)
+    if posted is not None:
+        if posted > limit:
+            reasons.append(f"posted {int(posted)} days ago (your limit is {limit})")
+        return
+    # An edit is not a posting date: an old one proves the job is older still, a recent one proves nothing.
+    updated, seen = _age_days(job.updated_at), _age_days(getattr(job, "first_seen_at", ""))
+    if updated is not None and updated > limit:
+        reasons.append(f"no posting date; last updated {int(updated)} days ago (your limit is {limit})")
+    elif seen is not None and seen > limit:
+        reasons.append(f"no posting date; first found {int(seen)} days ago (your limit is {limit})")
+    else:
+        notes.append("posting date not listed")
+
+
+# --- titles: level and kind of work ------------------------------------------
+
+_ROLE_WORD = re.compile(
+    r"\b(?:back[\s-]?end|platform|infra(?:structure)?|sre|site[\s-]reliability|reliability|dev[\s-]?(?:sec)?[\s-]?ops|"
+    r"cloud|distributed systems?|systems? engineer|production engineer|kubernetes|observability|storage|networking|"
+    r"compute|server[\s-]?side|api)\b",
+    re.I,
+)
+_OTHER_WORK = re.compile(
+    r"\b(?:front[\s-]?end|ui engineer|ios|android|mobile|flutter|react native|qa|quality assurance|quality engineer|"
+    r"test engineer|sdet|automation test|tester|data analyst|business analyst|data scientist|research scientist|analyst|"
+    r"product manager|product owner|program manager|project manager|designer|sales|account executive|recruit(?:er|ing)|"
+    r"marketing|support engineer|customer support|technical writer|solutions? (?:architect|consultant|engineer)|"
+    r"pre[\s-]?sales|field engineer|hardware|asic|rtl|verification engineer|physical design|analog|silicon|firmware|embedded)\b",
+    re.I,
+)
+_MANAGER = re.compile(r"\b(?:manager|director|head of|vice president|vp)\b", re.I)
+_TOO_HIGH = re.compile(r"\b(?:staff|principal|distinguished|fellow|architect)\b", re.I)
+_TOO_LOW = re.compile(
+    r"\b(?:junior|jr|entry|associate|fresher|intern(?:ship)?|apprentice|trainee|graduate|new grad|campus)\b|"
+    r"\b(?:engineer|developer|sde|swe)[\s-]*(?:i|1)\b(?![\s-]*(?:i|1))",
+    re.I,
+)
+_LEVEL = re.compile(
+    r"\b(?:senior|sr|ii|iii|[23]|(?:sde|swe)[\s-]?(?:[23]|iii?)|l4|l5|l6[012]|ic[23]|p[23]|level (?:2|ii)|"
+    r"mts[\s-]?(?:[23]|iii?)|lead)\b",
+    re.I,
+)
+
+
+def _unasked(pattern: re.Pattern[str], title: str, track: Optional[Track]) -> str:
+    """The first word the pattern finds that the role's own keywords do not ask for."""
+    wanted = [_words(k) for k in track.title_keywords] if track else []
+    for match in pattern.finditer(title):
+        word = _words(match.group(0))
+        if not any(word in keyword for keyword in wanted):
+            return " ".join(match.group(0).split())
+    return ""
+
+
+def _check_title(job: AnyJob, filters: Filters, track: Optional[Track], reasons: list[str]) -> None:
+    title = job.title[:300]
+    if any(re.search(p, title, re.I) for p in filters.title_include_patterns):
+        return
+    before = len(reasons)
+    words = _words(title)
+    for word in filters.title_exclude:
+        if _hits(words, [word]):
+            reasons.append(f'title contains "{word.strip()}"')
+    for pattern in filters.title_exclude_patterns:
+        if re.search(pattern, title, re.I):
+            reasons.append(f'title matches your excluded pattern "{pattern}"')
+    if len(reasons) > before:
+        return  # one plain reason about the title is enough
+    if not filters.allow_other_disciplines and (word := _unasked(_OTHER_WORK, title, track)):
+        reasons.append(f'title is for another kind of work ("{word}")')
+    elif not filters.allow_managers and (word := _unasked(_MANAGER, title, track)):
+        reasons.append(f'management role ("{word}"), and those are switched off')
+    if not filters.allow_junior and (word := _unasked(_TOO_LOW, title, track)):
+        reasons.append(f'junior level ("{word}"), and those are switched off')
+    elif not filters.allow_staff and (word := _unasked(_TOO_HIGH, title, track)):
+        reasons.append(f'staff level or above ("{word}"), and those are switched off')
+    if len(reasons) == before:
+        known = any(p.search(title) for p in (_LEVEL, _TOO_LOW, _TOO_HIGH, _MANAGER))
+        if not filters.allow_unlevelled and not known:
+            reasons.append("title gives no level, and those are switched off")
+    if filters.require_role_word and not _ROLE_WORD.search(title):
+        reasons.append("title does not name backend, platform, infrastructure, SRE, DevOps or cloud work")
+
+
+def apply_filters(job: AnyJob, filters: Filters, profile: Profile, track: Optional[Track] = None) -> FilterResult:
+    """Every reason the job fails (plain words for the UI) plus soft notes. `track` is the
+    role the job belongs to: its own keywords are never held against the title."""
     reasons: list[str] = []
     notes: list[str] = []
 
@@ -307,11 +414,7 @@ def apply_filters(job: AnyJob, filters: Filters, profile: Profile) -> FilterResu
     if blocked:
         reasons.append(f'{job.company} is on your excluded companies ("{blocked}")')
 
-    title = _words(job.title)
-    for word in filters.title_exclude:
-        if _hits(title, [word]):
-            reasons.append(f'title contains "{word.strip()}"')
-
+    _check_title(job, filters, track, reasons)
     _check_location(job, filters, reasons, notes)
     _check_pay(job, filters, reasons, notes)
 
@@ -323,11 +426,7 @@ def apply_filters(job: AnyJob, filters: Filters, profile: Profile) -> FilterResu
             notes.append(f"asks for {years}+ years; your profile says {profile.years_experience:g}")
 
     if filters.posted_within_days > 0:
-        age = _age_days(job)
-        if age is None:
-            notes.append("posting date not listed")
-        elif age > filters.posted_within_days:
-            reasons.append(f"posted {int(age)} days ago (your limit is {filters.posted_within_days})")
+        _check_age(job, filters.posted_within_days, reasons, notes)
 
     return FilterResult(passed=not reasons, reasons=reasons, notes=notes)
 
@@ -335,7 +434,7 @@ def apply_filters(job: AnyJob, filters: Filters, profile: Profile) -> FilterResu
 def match_job(job: AnyJob, tracks: list[Track], filters: Filters, profile: Profile) -> tuple[Optional[int], FilterResult]:
     """Track assignment and filters together: a job with no track never passes."""
     track_id, _ = assign_track(job, tracks)
-    result = apply_filters(job, filters, profile)
+    result = apply_filters(job, filters, profile, next((t for t in tracks if t.id == track_id), None))
     if track_id is None:
         result = FilterResult(passed=False, reasons=[NO_TRACK_REASON, *result.reasons], notes=result.notes)
     return track_id, result
@@ -522,11 +621,11 @@ _STORY_BEFORE = re.compile(
 )
 _STORY_AFTER = re.compile(
     r"^\s*(?:ago|old|in a row|running|in business|later|of (?:innovation|history|growth|heritage|excellence|trust|age|vesting|college|study|education|service)|"
-    r"vesting|cliff|contract|bond|warranty|in the market|and counting|degree|bachelor|roadmap)\b",
+    r"vesting|cliff|contract|bond|warranty|in the market|and counting|degree|bachelor|roadmap|anniversary)\b",
     re.I,
 )
 _EXPERIENCE = re.compile(r"\b(?:experience|exp|expertise|background|working|building|developing|hands-on|industry|professional|in (?:a|an|software|backend|devops))\b", re.I)
-_PREFERRED = re.compile(r"\b(?:preferred|nice to have|a plus|bonus|ideally|good to have|desirable)\b", re.I)
+_PREFERRED = re.compile(r"\b(?:prefer(?:red|ably|ence)?|nice[- ]to[- ]have|a plus|bonus|ideally|good[- ]to[- ]have|desirable)\b", re.I)
 
 
 def _years_number(raw: str) -> int:
@@ -537,10 +636,10 @@ def _years_number(raw: str) -> int:
 def parse_years(text: str) -> tuple[Optional[int], Optional[int]]:
     """(min, max) years of experience asked for; (None, None) when the text states none.
 
-    With several statements the highest firm minimum counts, since all of them apply.
+    With several statements the highest firm minimum counts, since all of them apply. Years
+    that are only preferred or nice to have do not count.
     """
     required: list[tuple[Optional[int], Optional[int]]] = []
-    preferred: list[tuple[Optional[int], Optional[int]]] = []
     text = _squeeze(text or "")
     for match in _YEARS.finditer(text):
         line_start = text.rfind("\n", 0, match.start()) + 1
@@ -563,9 +662,9 @@ def parse_years(text: str) -> tuple[Optional[int], Optional[int]]:
             entry = (None, low)
         elif match["p2"]:
             entry = (low, None)
-        soft = _PREFERRED.search(before[-30:]) or _PREFERRED.search(re.split(r"[.;]", after)[0])
-        (preferred if soft else required).append(entry)
-    found = required or preferred
-    if not found:
+        sentence = re.split(r"[.;•]\s", text[max(line_start, match.start() - 200): match.start()])[-1]
+        if not (_PREFERRED.search(sentence) or _PREFERRED.search(re.split(r"[.;•]", after)[0])):
+            required.append(entry)
+    if not required:
         return None, None
-    return max(found, key=lambda e: -1 if e[0] is None else e[0])
+    return max(required, key=lambda e: -1 if e[0] is None else e[0])

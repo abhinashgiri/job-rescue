@@ -39,6 +39,7 @@ The image already sets these; leave them alone unless you know why:
 | `JOBRESCUE_HOME` | `/data`: where everything is stored |
 | `JOBRESCUE_CHROMIUM_NO_SANDBOX` | `1`: Chromium runs with `--no-sandbox` |
 | `JOBRESCUE_NO_KEYRING` | `1`: a container has no keychain, so secrets go to a file |
+| `JOBRESCUE_STARTUP_CHECK` | `1`: a system check runs once after every start and its result goes to the log. Set `0` to switch it off. |
 
 Give the Claude API key as the environment variable `ANTHROPIC_API_KEY` on the host. You can also type it into the app under Settings, but then it is stored unencrypted in `/data/secrets.json`, on the volume and in its backups.
 
@@ -59,6 +60,28 @@ If the display, the VNC server or the app stops, the container exits so the plat
 
 Leave the platform's own HTTP health check unset. Its requests often carry a host name of their own, and the app answers 403 to any host name that is not listed in `JOBRESCUE_PUBLIC_HOST`. The image has its own `HEALTHCHECK`. If your platform insists on one, use the path `/api/health` and add the host name it sends to `JOBRESCUE_PUBLIC_HOST`.
 
+### What the log shows
+
+Twenty seconds after every start the app tries out its parts: the data folder, one company on each job board, Chromium, the browser view, and a complete application on the built-in practice board. It uses no Claude tokens and none of your data. Search the log for `SYSTEMCHECK`:
+
+```
+SYSTEMCHECK ok data: The data folder and the database can be written to; 4.6 GB free.
+SYSTEMCHECK fail browser-launch: The browser did not start: ...
+SYSTEMCHECK DONE ok=11 warn=2 fail=1 skipped=0
+```
+
+If there is no `DONE` line, the app stopped during the check, most likely because Chromium needed more memory than the container has. The next start then leaves the browser out, so the app can stay up, and says so.
+
+The same log has one line per tool call and model turn of an application, and one line per company after a search. It never has passwords, keys, answers or page text.
+
+To run a check by hand, log in and use **Get started > System check**. Inside the container it is:
+
+```sh
+docker exec -u app -e JOBRESCUE_VNC_PASSWORD_FILE=/tmp/jobrescue-run/vnc-password jobrescue python -m jobrescue check
+```
+
+Add `--claude` to also test Claude, which uses tokens. Leave this command alone while an application is being filled in: it runs beside the app and cannot make the app wait.
+
 ### Railway
 
 1. Create a service from the repository and set its Dockerfile path to `deploy/Dockerfile`.
@@ -66,6 +89,7 @@ Leave the platform's own HTTP health check unset. Its requests often carry a hos
 3. Set the variable `JOBRESCUE_PASSWORD`. For a custom domain, also set `JOBRESCUE_PUBLIC_HOST`.
 4. Generate a domain under Networking. The app picks it up through `RAILWAY_PUBLIC_DOMAIN`; redeploy if you generated it after the first deploy.
 5. Allow about 2 GB of RAM, and keep serverless sleeping off.
+6. After the deploy, look for `SYSTEMCHECK DONE` in the deploy log.
 
 ## What to expect
 

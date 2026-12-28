@@ -8,7 +8,7 @@ import httpx
 
 from ..matching import parse_pay
 from ..models import Company, JobPosting, PayRange
-from .base import as_dict, dicts, get_json, iso_utc, job_items, join_places, number, path_part, remote_from_text, text
+from .base import as_dict, dicts, get_json, iso_utc, job_items, join_places, number, path_part, remote_from_text, text, with_country
 from .html import html_to_text, tidy
 
 API = "https://api.ashbyhq.com/posting-api/job-board"
@@ -31,16 +31,14 @@ def _pay(item: dict[str, Any]) -> Optional[PayRange]:
 
 
 def _place(entry: dict[str, Any]) -> str:
-    """The location name, with the country added when only the address states it."""
+    """The location name, with the country its address states."""
     name = text(entry.get("location"))
     address = as_dict(entry.get("address"))
     address = as_dict(address.get("postalAddress")) or address
     country = text(address.get("addressCountry"))
     if not name:
-        return ", ".join(p for p in (text(address.get("addressLocality")), country) if p)
-    if country and name.casefold() == "remote":
-        return f"{name} - {country}"
-    return name
+        name = text(address.get("addressLocality"))
+    return with_country(name, country)
 
 
 class AshbyAdapter:

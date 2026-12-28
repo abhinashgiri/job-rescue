@@ -65,11 +65,17 @@ job-rescue/
     app.py           CORE     FastAPI app factory, router wiring, static files, SSE
     api/             CORE     one router module per resource (see REST API)
     resumes.py       CORE     resume upload, PDF/DOCX/TXT text extraction
-    sources/         SOURCES  base.py, greenhouse.py, lever.py, ashby.py,
-                              smartrecruiters.py, demo.py, detect.py, seed_companies.json
+    sources/         SOURCES  base.py, one module per system (greenhouse, lever, ashby,
+                              smartrecruiters, workable, recruitee, workday, eightfold,
+                              oracle, amazon, atlassian, gem), demo.py, detect.py,
+                              discover.py (finds the board of `ats="auto"` companies),
+                              seed_companies.json
+    notify.py        SOURCES  push alerts: `configured()`, `await send(title, body, click_url)`
     matching.py      SOURCES  track assignment + hard filters + pay/experience parsing
     scoring.py       SOURCES  Claude fit score (structured output)
     search.py        SOURCES  SearchRunner: fetch -> upsert -> match -> score
+    tracker.py       CORE     duplicates, daily token budget, manual records, CSV export
+    pricing.py       CORE     price table and cost estimate
     services.py      CORE     singletons: get_search_runner(), get_apply_manager()
     apply/           APPLY    browser.py (Playwright), snapshot.js, tools.py, agent.py,
                               manager.py, prompts.py, secrets_tool.py, fake.py (test doubles)
@@ -118,6 +124,20 @@ Schema is in `db.py` (`SCHEMA`). Tables: `kv` (settings, profile, filters as JSO
 `site_accounts`, `demo_submissions`. Use `db.connect()` (a new sqlite3 connection per
 call site, `row_factory=sqlite3.Row`, WAL, foreign keys on). All timestamps are ISO-8601
 UTC strings from `db.now()`. JSON columns are TEXT; use `db.dumps` / `db.loads`.
+
+`companies.config` (JSON) holds what a system needs besides the token:
+
+- workday: `url` (or `host`, `tenant`, `site`), `queries`, `india_facet`. Token: `host/site`,
+  or `host/tenant/site` on myworkdaysite.com.
+- eightfold: `domain`, `location`, `queries`. Token: the site's host.
+- oracle: `host`, `site`, `location`, `queries`. Token: `host/site`.
+- smartrecruiters `country` (ISO code, default "in", "" = all), amazon `country` ("IND"), lever `eu`.
+- any: `group`, `note`; `allow_unlevelled: false`, `allow_staff: false` or `require_role_word:
+  true` tighten the filters for that company; `discovery` (progress) and `discovered`
+  (`{confirmed, checked}`) belong to `sources/discover.py`.
+
+`ats="auto"` means the board is still to be found and `ats="manual"` means a link to check
+by hand; neither has an adapter and a sweep never fetches them as boards.
 
 ## Shared models
 
@@ -226,8 +246,12 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 | PUT `/api/jobs/{id}/track` | `{track_id}` (null = match automatically) -> `Job`; a chosen track survives rematching, filters still apply |
 | POST `/api/jobs/{id}/score` | -> `Job` (with fit) |
 | POST `/api/jobs/add-url` | `{url, track_id?}` -> `Job` |
-| POST `/api/jobs/{id}/apply` | `{track_id?, mode?}` -> `Application` |
-| GET `/api/applications` | -> `[Application]` (newest first, with `job` summary) |
+| POST `/api/jobs/{id}/apply` | `{track_id?, mode?, again?}` -> `Application`; 409 when the same job, or the same title at the same company, was already submitted (unless `again: true`), or when today's token budget is used up |
+| POST `/api/jobs/apply-batch` | `{job_ids (at most 50), mode?}` -> `{queued: [application id], skipped: [{job_id, reason}]}` |
+| GET `/api/applications` | query `stage`, `status`, `q` -> `[Application]` (newest first, with `job` summary) |
+| GET `/api/applications/export.csv` | -> CSV download of every application (formula-like cells get a leading `'`) |
+| POST `/api/applications/manual` | `{job_id, applied_on?, notes?}` -> `Application` (one the user made by hand: `submitted`, stage `applied`) |
+| PUT `/api/applications/{id}/tracking` | `{stage?, notes?, next_step?, follow_up_on?}` -> `Application`; only submitted ones have a stage |
 | GET `/api/applications/{id}` | -> `Application` with `events: [ApplicationEvent]` |
 | POST `/api/applications/{id}/answer` | `{answer, remember}` -> `Application` |
 | POST `/api/applications/{id}/resume` | -> `Application` |
@@ -238,8 +262,13 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 | GET `/api/accounts` | -> `[{id, host, email, created_at}]` (accounts the agent created on employer sites) |
 | POST `/api/accounts/{id}/reveal` | -> `{password}` (read from the local secret store; local UI only) |
 | DELETE `/api/accounts/{id}` | -> `{ok}` (forgets the record and the stored password) |
+| GET `/api/notifications` | -> `{configured: ["ntfy", "telegram"], saved: [secret names], notify_new_matches}` (never the values) |
+| PUT `/api/notifications` | `{ntfy_topic?, ntfy_token?, telegram_bot_token?, telegram_chat_id?}` -> same; "" removes a value |
+| POST `/api/notifications/test` | -> `{ok}`; 503 when `jobrescue.notify` is missing |
 | GET `/api/demo/submissions` | -> `[{id, job_slug, fields, files, created_at}]` (what the practice board received) |
-| GET `/api/events` | Server-Sent Events: `event: <topic>` + `data: <json>`; topics `search`, `jobs`, `application`, `ping` |
+| POST `/api/system-check` | `{include_sources, include_browser, include_claude}` (default true, true, false) -> `SystemCheckReport` so far (starts it in the background; 409 if running) |
+| GET `/api/system-check` | -> `SystemCheckReport`: the running check, else the last stored one (`started_at` is "" when there is none) |
+| GET `/api/events` | Server-Sent Events: `event: <topic>` + `data: <json>`; topics `search`, `jobs`, `application`, `system-check`, `ping` |
 | GET `/files/screenshots/{name}` | image |
 | `/demo/...` | built-in practice job board (DEMO) |
 | `/` | the single-page UI (FRONTEND) |
@@ -248,6 +277,14 @@ The server binds to 127.0.0.1 only and rejects requests whose `Host` header is n
 loopback name (DNS-rebinding guard); state-changing routes require the
 `X-JobRescue: 1` header (the UI sends it), so another site open in the user's browser
 cannot drive the app.
+
+## System check
+
+`selfcheck.py` runs the checks (UI, `python -m jobrescue check`, startup). Browser checks
+hold `ApplyManager`'s one-at-a-time lock. The practice applications run in a child process
+(`practicerun.py`) with a temporary `JOBRESCUE_HOME`, a practice board on a port of its own
+and the real `ApplyManager`, so nothing they do can reach the user's data. The stand-in for
+Claude is `apply/rulemodel.py`; `--claude` uses the real model with dry run on.
 
 ## Claude API usage
 
@@ -258,6 +295,10 @@ cannot drive the app.
   and `fallbacks="default"` (see `llm.FALLBACK_KW`), and check `stop_reason` before
   using any output: run tool calls only on `tool_use`; treat `refusal`,
   `max_tokens`, `schema_enforcement_failed` as a failed step.
+- `settings.scoring_model` ("" = the main model) is used for fit scores and for reading a
+  profile from a resume, through `llm.structured(model_override=...)`.
+- `applications.input_tokens` leaves out cache reads, which go in `cache_read_tokens`;
+  `pricing.estimate` turns the counts into dollars (`Application.estimated_cost`).
 - No `temperature`/`top_p`, no `budget_tokens`, no forced `tool_choice`, no prefill.
 - Tools are `strict: true` with `additionalProperties: false`.
 - Keep the system prompt and tool list byte-stable across turns and put
@@ -299,6 +340,10 @@ Environment (set by whoever deploys; the app never stores or prints them):
 `vnc_address()`, `vnc_password()`, `browser_view_enabled()`. `config.base_url()` stays the INTERNAL
 address `http://127.0.0.1:{PORT}` in server mode: it is what the agent's own browser
 (inside the container) uses for the practice board.
+
+`JOBRESCUE_STARTUP_CHECK=1` (set by the image) runs the system check once after a start and
+prints `SYSTEMCHECK ...` lines to stdout. `logsetup.py` sends the `jobrescue` loggers to
+stdout at INFO, redacted like the log file, plus a summary of each search.
 
 ### Access rules (owner: SERVER-AUTH, in `jobrescue/api/security.py` + `api/session.py`)
 

@@ -14,6 +14,14 @@ ATS_SITES: dict[str, tuple[str, ...]] = {
     "lever": ("lever.co",),
     "ashby": ("ashbyhq.com",),
     "smartrecruiters": ("smartrecruiters.com",),
+    "workable": ("workable.com",),
+    "recruitee": ("recruitee.com",),
+    "workday": ("myworkdayjobs.com", "myworkdaysite.com"),
+    "eightfold": ("eightfold.ai",),
+    "oracle": ("oraclecloud.com",),
+    "amazon": ("amazon.jobs",),
+    "atlassian": ("atlassian.com",),
+    "gem": ("gem.com",),
 }
 
 # "Sign in with ..." hosts: never part of an application.

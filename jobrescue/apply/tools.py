@@ -187,7 +187,18 @@ def is_known_tool(name: str) -> bool:
 
 
 def _norm(text: str) -> str:
-    return " ".join(re.sub(r"[^\w\s&+'’-]", " ", text.replace("’", "'")).lower().split())
+    text = re.sub(r"[^\w\s&+'’-]", " ", text.replace("’", "'")).lower()
+    # Apostrophes inside words stay; quote marks go. A listing shows " as ', so the same label
+    # comes back from the model with the other kind.
+    return " ".join(re.sub(r"(?<!\w)'+|'+(?!\w)", " ", text).split())
+
+
+_FIELD_MARK = re.compile(r"(\s*(\*|✱|\((optional|required)\)))+\s*$", re.I)
+
+
+def _unmarked(label: str) -> str:
+    """A question without its required/optional mark, which differs from form to form."""
+    return _FIELD_MARK.sub("", label) or label
 
 
 _CODE_SUBMIT = re.compile(r"^submit (the |your |my )?((verification|security|access|one-time|sms|email) )?(code|otp)$")
@@ -923,7 +934,8 @@ class ToolExecutor:
             ),
             host=host,
             # A consent is saved under its exact text; other answers may use a general wording.
-            remember_as=(label or question) if sensitive else (self.redact((remember_hint or "").strip()) or label or question),
+            remember_as=(label or question) if sensitive
+            else (self.redact((remember_hint or "").strip()) or _unmarked(label) or question),
         )
         self._event("answer", reply.text)
         self._heard(question, label, reply.text, sensitive)
@@ -937,9 +949,10 @@ class ToolExecutor:
     def _saved_answer(self, question: str, label: str, sensitive: bool, host: str) -> Optional[str]:
         """A remembered answer to exactly this question, used at most once per run so that a
         rejected answer can still be asked again."""
-        wanted = {_norm(t) for t in (question, label) if t}
+        plain = (lambda text: text) if sensitive else _unmarked  # a consent has to match word for word
+        wanted = {_norm(plain(t)) for t in (question, label) if t}
         for answer in repo.list_answers():
-            key = _norm(answer.question)
+            key = _norm(plain(answer.question))
             if key in wanted and key not in self.state.bank_used and (
                 answer.scope == host or (answer.scope == "global" and not sensitive)
             ):
@@ -952,6 +965,7 @@ class ToolExecutor:
         self._event("question", prompt)
         await self.browser.bring_to_front()
         await self.channel.ask(PendingRequest(kind="action", prompt=prompt), host=self.site_host())
+        await self.browser.bring_to_front()  # the user may have opened tabs of their own, e.g. their inbox
         self.state.user_acted = True
         self._event("answer", "You finished the step in the browser")
         return await self._after("The user says it is done.")
@@ -987,14 +1001,23 @@ class ToolExecutor:
         page = self._page
         if page is not None:
             mine = {r.ref for r in self.state.records}
+            # A form redrawn with errors has new refs, but the agent's own entries are still the agent's.
+            entered = {(r.item.label, " ".join(r.item.value.split())) for r in self.state.records if r.page == _page_key(page.url)}
             other = [
                 f"- {e.name}: {e.value}"
                 for e in page.elements
-                if e.ref not in mine and e.kind in ("text", "textarea", "select", "combobox") and not e.is_password and not e.is_empty()
+                if e.ref not in mine and not self._same_entry(e, entered) and e.kind in ("text", "textarea", "select", "combobox") and not e.is_password and not e.is_empty()
             ]
             if other:
                 parts.append("Already on the form (put there by the site or by you):\n" + "\n".join(other[:30]))
         return self.redact("\n\n".join(parts))
+
+    def _same_entry(self, el: Element, entered: set[tuple[str, str]]) -> bool:
+        label = self.redact(self._label(el))[:300]
+        shown = " ".join(self.redact(el.value).split())
+        if shown.endswith("…"):  # the listing cuts long values
+            return any(at == label and value.startswith(shown[:-1]) for at, value in entered)
+        return (label, shown) in entered
 
     def _sent_note(self) -> str:
         """What has already reached the site in this run, even though the application was not submitted."""
@@ -1048,6 +1071,7 @@ class ToolExecutor:
         finally:
             self.channel.set_status("running")
         self.state.submit_pressed = True
+        self.state.empties_reported = False  # a rejected form comes back without its attachments
         self._event("tool", f"Pressed {el.name}", submit=True)
         return await self._after(
             f'The app pressed "{el.name}". Check that the site confirms it received the application, then call finish. '

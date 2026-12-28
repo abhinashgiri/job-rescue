@@ -114,7 +114,10 @@ export function createApi(fetchImpl = (...args) => globalThis.fetch(...args), { 
     scoreJob: (id) => post(`/jobs/${id}/score`),
     addJobUrl: (url, trackId) => post('/jobs/add-url', trackId ? { url, track_id: trackId } : { url }),
     apply: (id, body) => post(`/jobs/${id}/apply`, body),
-    applications: () => get('/applications'),
+    applyBatch: (jobIds, mode) => post('/jobs/apply-batch', { job_ids: jobIds, mode }),
+    applications: (query) => get('/applications', query),
+    recordApplication: (body) => post('/applications/manual', body),
+    trackApplication: (id, patch) => put(`/applications/${id}/tracking`, patch),
     application: (id) => get(`/applications/${id}`),
     answerApplication: (id, answer, remember) => post(`/applications/${id}/answer`, { answer, remember }),
     resumeApplication: (id) => post(`/applications/${id}/resume`),
@@ -126,6 +129,9 @@ export function createApi(fetchImpl = (...args) => globalThis.fetch(...args), { 
     accounts: () => get('/accounts'),
     revealAccount: (id) => post(`/accounts/${id}/reveal`),
     deleteAccount: (id) => del(`/accounts/${id}`),
+    notifications: () => get('/notifications'),
+    saveNotifications: (patch) => put('/notifications', patch),
+    testNotifications: () => post('/notifications/test'),
     demoSubmissions: () => get('/demo/submissions'),
   };
 }

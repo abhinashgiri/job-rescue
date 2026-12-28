@@ -1,0 +1,35 @@
+[
+  {
+    "id": "g1",
+    "title": "Senior Platform Engineer",
+    "absolute_url": "https://jobs.gem.com/marigold/g1",
+    "location": {
+      "name": "Bengaluru, India"
+    },
+    "offices": [
+      {
+        "name": "Pune"
+      },
+      {
+        "location": {
+          "name": "Chennai"
+        }
+      }
+    ],
+    "departments": [
+      {
+        "name": "Infra"
+      }
+    ],
+    "first_published_at": "2026-12-01T00:00:00Z",
+    "content_plain": "Go and Kafka"
+  },
+  {
+    "id": "g2",
+    "title": "SRE",
+    "location": "Remote",
+    "offices": null,
+    "created_at": "2026-11-01T00:00:00Z",
+    "content": "<p>Keep it up</p>"
+  }
+]

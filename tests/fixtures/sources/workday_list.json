@@ -1,0 +1,37 @@
+{
+  "total": 3,
+  "jobPostings": [
+    {
+      "title": "Senior Software Engineer, Platform",
+      "externalPath": "/job/Pune/Senior-Software-Engineer--Platform_R1001-1",
+      "locationsText": "3 Locations",
+      "postedOn": "Posted 3 Days Ago",
+      "bulletFields": [
+        "R1001"
+      ]
+    },
+    {
+      "title": "Backend Engineer",
+      "externalPath": "/job/Bengaluru-India/Backend-Engineer_JR-2002",
+      "locationsText": "Bengaluru, India",
+      "postedOn": "Posted Today",
+      "bulletFields": [
+        "Full time",
+        "JR-2002"
+      ]
+    },
+    {
+      "title": "SRE",
+      "externalPath": "/job/Austin/SRE_R3003",
+      "locationsText": "Austin, TX",
+      "postedOn": "Posted 30+ Days Ago",
+      "bulletFields": [
+        "2 Locations"
+      ]
+    },
+    {
+      "title": "No path"
+    }
+  ],
+  "facets": []
+}

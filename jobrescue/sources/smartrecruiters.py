@@ -12,7 +12,7 @@ import httpx
 
 from ..matching import parse_pay
 from ..models import Company, JobPosting
-from .base import JobList, as_dict, country_name, get_json, iso_utc, job_items, path_part, text
+from .base import JobList, as_dict, country_name, get_json, iso_utc, job_items, path_part, text, with_country
 from .html import html_to_text
 
 API = "https://api.smartrecruiters.com/v1/companies"
@@ -24,12 +24,16 @@ SECTIONS = ("companyDescription", "jobDescription", "qualifications", "additiona
 class SmartRecruitersAdapter:
     ats = "smartrecruiters"
 
+    # Large employers list thousands of jobs worldwide, more than MAX_PAGES holds, so the board
+    # is asked for one country: config["country"], an ISO code. "" reads every country.
     async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]:
         url = f"{API}/{path_part(company.token)}/postings"
         jobs: dict[str, JobPosting] = {}
+        country = text(company.config.get("country", "in")).lower()
+        params = {"country": country} if country else {}
         offset = 0
         for _ in range(MAX_PAGES):
-            data = await get_json(http, url, {"limit": PAGE_SIZE, "offset": offset})
+            data = await get_json(http, url, {**params, "limit": PAGE_SIZE, "offset": offset})
             items = job_items(data, "content")
             for item in items:
                 job = self._parse(item, company)
@@ -49,7 +53,8 @@ class SmartRecruitersAdapter:
             return None
         place = as_dict(item.get("location"))
         parts = [text(place.get("city")), text(place.get("region")), country_name(place.get("country"))]
-        location = ", ".join(dict.fromkeys(p for p in parts if p))
+        location = text(place.get("fullLocation")) or ", ".join(dict.fromkeys(p for p in parts if p))
+        location = with_country(location, place.get("country"))
         remote = place.get("remote") if isinstance(place.get("remote"), bool) else None
         if place.get("hybrid") is True:
             remote = False

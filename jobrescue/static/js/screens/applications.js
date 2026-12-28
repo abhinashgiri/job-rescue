@@ -1,9 +1,10 @@
 import {
   html, useApp, useLoad, useEffect, useRef, useState, useUid, PageHead, Loaded, Empty, ActionButton, ConfirmButton, SafeLink,
-  Check, TextArea,
+  Check, TextArea, TextField, SelectField, SaveBar, useDraft,
 } from '../ui.js';
 import { StatusChip } from './jobs.js';
-import { formatDate, formatAgo, formatNumber, isActive, outcomeText, sourceLabel, applyModeInfo, asText, browserWords, VIEW_OFF_TEXT } from '../format.js';
+import { formatDate, formatAgo, formatNumber, isActive, outcomeText, sourceLabel, applyModeInfo, asText, browserWords, VIEW_OFF_TEXT,
+  STAGES, formatDay, followUpDue, filterApplications, queuePositions, isByHand, tokenCount, formatCost, recentCost } from '../format.js';
 import { screenshotUrl } from '../url.js';
 import { concernsApplication } from '../state.js';
 
@@ -91,6 +92,30 @@ function Timeline({ events }) {
       : html`<p class="muted">Nothing yet. Steps show here as Claude works.</p>`}</section>`;
 }
 
+const TRACKED = ['stage', 'next_step', 'follow_up_on', 'notes'];
+function Tracker({ app, onSaved }) {
+  const { api } = useApp();
+  const saved = Object.fromEntries(TRACKED.map((key) => [key, app[key] || '']));
+  // The draft holds only the edited fields, so a stage changed elsewhere meanwhile is not undone.
+  const draft = useDraft(`tracking-${app.id}`, {});
+  const t = Object.fromEntries(TRACKED.map((key) => [key, draft.value[key] ?? saved[key]]));
+  const put = (key) => (value) => draft.set({ [key]: value === saved[key] ? undefined : value });
+  async function save() {
+    const sent = draft.current();
+    await api.trackApplication(app.id, sent);
+    await onSaved();
+    draft.clear(sent);
+  }
+  return html`<form class="group tracker" onSubmit=${(e) => e.preventDefault()} aria-labelledby="tracker-head">
+    <h2 id="tracker-head">What happens next</h2>
+    ${app.status === 'submitted' && html`<${SelectField} label="Stage" value=${t.stage} options=${STAGES} onChange=${put('stage')}
+      hint=${app.stage_updated_at ? `Last changed ${formatAgo(app.stage_updated_at)}.` : ''} />`}
+    <div class="grid"><${TextField} label="Next step" maxlength="500" value=${t.next_step} placeholder="For example: send work samples" onChange=${put('next_step')} />
+      <${TextField} type="date" label="Follow up on" value=${t.follow_up_on} onChange=${put('follow_up_on')} hint=${followUpDue(app) ? 'This follow-up is due.' : ''} />
+      <${TextArea} rows=${3} label="Notes" value=${t.notes} onChange=${put('notes')} hint="Only for you. Claude does not read them." /></div>
+    <${SaveBar} draft=${draft} label="Save tracking" onSave=${save} /></form>`;
+}
+
 function Detail({ id }) {
   const { api, hub, serverMode } = useApp();
   const [live, setLive] = useState(true);
@@ -122,19 +147,21 @@ function Detail({ id }) {
             onAct=${() => act((x) => x.cancelApplication(a.id))}>Cancel<//>`}>
           ${a.job?.company}${a.job?.location ? `, ${a.job.location}` : ''}<//>
         <div class="appstate"><span role="status"><${StatusChip} status=${a.status} /></span>
-          <span><strong>${mode.title}</strong>: ${mode.text}</span>
+          <span>${isByHand(a) ? 'Recorded by hand' : html`<strong>${mode.title}</strong>: ${mode.text}`}</span>
           <a href=${`#/jobs/${a.job_id}?view=all`}>Job details</a>
           ${a.job?.url && html`<${SafeLink} href=${a.job.url}>Open the posting<//>`}</div>
         ${waiting && html`<section ref=${card} class=${`turn ${a.pending.sensitive ? 'sensitive' : ''}`} aria-labelledby="turn">
           <${Card} key=${pendingKey} app=${a} pending=${a.pending} act=${act} /></section>`}
         ${serverMode && active && html`<${BrowserView} key="view" queued=${a.status === 'queued'} />`}
-        ${!active && html`<section class=${`outcome ${a.status}`}><p><strong>${outcomeText(a)}</strong></p>
+        ${!active && html`<section class=${`outcome ${a.status}`}>${!isByHand(a) && html`<p><strong>${outcomeText(a)}</strong></p>`}
           ${a.error && html`<p class="pre bad">${a.error}</p>`}${a.summary && html`<p class="pre">${a.summary}</p>`}
           <div class="row">${a.status === 'filled_not_submitted' && a.dry_run && html`<a class="btn" href="#/settings">Open Settings</a>`}
             ${a.status !== 'submitted' && html`<a class="btn" href=${`#/jobs/${a.job_id}?view=all`}>Go to the job to apply again</a>`}</div></section>`}
+        ${!active && html`<${Tracker} app=${a} onSaved=${() => act(async () => {})} />`}
         ${a.filled.length > 0 && a.pending?.kind !== 'submit' && html`<details class="filledbox" open=${!active}><summary>What Claude filled in (${a.filled.length})</summary><${FilledTable} fields=${a.filled} /></details>`}
         <${Timeline} events=${a.events} />
-        <p class="muted usage">Started ${formatDate(a.started_at) || 'not yet'}. ${formatNumber(a.steps)} steps, ${formatNumber(a.input_tokens)} tokens read, ${formatNumber(a.output_tokens)} written.</p>`;
+        <p class="muted usage">Started ${formatDate(a.started_at) || 'not yet'}. ${!isByHand(a) && html`${formatNumber(a.steps)} steps, ${formatNumber((a.input_tokens || 0) + (a.cache_read_tokens || 0))} tokens read, ${formatNumber(a.output_tokens)} written.
+          <span class="cost">${formatCost(a.estimated_cost) ? ` ${formatCost(a.estimated_cost).replace(/^./, (c) => c.toUpperCase())} (estimate from token counts; your Claude Console has the real figure).` : ' No cost estimate for this model.'}</span>`}</p>`;
     }}<//></div>`;
 }
 
@@ -151,15 +178,66 @@ function Practice() {
       : html`<${Empty} title="Nothing received yet"><p>A dry run never presses the final submit, so nothing arrives here while dry run is on. Turn it off in Settings and apply to a practice job.</p><//>`)}<//></div>`;
 }
 
+const STAGE_FILTERS = [['', 'All'], ['due', 'Follow-up due'], ['none', 'Not submitted'], ...STAGES];
+
+function StagePicker({ app }) {
+  const { api, hub, toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  async function change(event) {
+    const select = event.target;
+    setBusy(true);
+    try {
+      await api.trackApplication(app.id, { stage: select.value });
+      hub.emit('application', { id: app.id });
+    } catch (error) {
+      select.value = app.stage;
+      toast(error.message, 'error');
+    }
+    setBusy(false);
+  }
+  return html`<select value=${app.stage} disabled=${busy} aria-label=${`Stage of ${app.job?.title || `application ${app.id}`}`} onChange=${change}>
+    ${STAGES.map(([key, label]) => html`<option key=${key} value=${key} selected=${key === app.stage}>${label}</option>`)}</select>`;
+}
+
+function Row({ app: a, place }) {
+  const due = followUpDue(a);
+  return html`<tr><th scope="row"><a href=${`#/applications/${a.id}`}>${a.job?.title || `Application ${a.id}`}</a><span class="sub">${a.job?.company}</span></th>
+    <td><${StatusChip} status=${a.status} />${place && html`<span class="sub queueplace">${place === 1 ? 'Next in the queue' : `Number ${place} in the queue`}</span>`}
+      ${a.dry_run && html`<span class="sub">Dry run</span>`}${isByHand(a) && html`<span class="sub">Recorded by hand</span>`}</td>
+    <td>${a.status === 'submitted' && html`<${StagePicker} app=${a} />`}${a.next_step && html`<span class="sub">${a.next_step}</span>`}
+      ${a.follow_up_on && html`<span class=${`sub ${due ? 'due' : ''}`}>${due ? 'Follow-up due' : 'Follow up'} ${formatDay(a.follow_up_on)}</span>`}</td>
+    <td title=${formatDate(a.started_at)}>${formatAgo(a.started_at)}</td>
+    <td class="num">${!isByHand(a) && html`${formatNumber(tokenCount(a))}<span class="sub">${tokenCount(a) > 0 && (formatCost(a.estimated_cost) || 'no estimate')}</span>`}</td></tr>`;
+}
+
+function Spend({ list }) {
+  const { total, count, unknown } = recentCost(list);
+  if (!count) return null;
+  return html`<p class="muted spend">${count > unknown ? html`Last 30 days: <strong>${formatCost(total)}</strong> for ${count - unknown === 1 ? '1 application' : `${count - unknown} applications`} (estimate from token counts; your Claude Console has the real figure). Fit scores are not included.` : 'Last 30 days: no cost estimate for the models used.'}
+    ${count > unknown && unknown > 0 && ` ${unknown} more used a model without a known price.`}</p>`;
+}
+
 export function Applications({ route }) {
-  const { api, applications } = useApp();
+  const { applications, memo } = useApp();
+  const [q, setQ] = useState(memo.applications?.q || '');
+  const [stage, setStage] = useState(memo.applications?.stage || '');
+  memo.applications = { q, stage };
   if (route.arg === 'practice') return html`<${Practice} />`;
   if (/^\d+$/.test(route.arg)) return html`<${Detail} key=${route.arg} id=${route.arg} />`;
-  return html`<div class="page"><${PageHead} title="Applications" actions=${html`<a href="#/applications/practice">What the practice board received</a>`}>Claude works on one application at a time. Others wait their turn.<//>
-    <${Loaded} from=${applications}>${(list) => (list.length ? html`<div class="tablewrap" tabindex="0" role="region" aria-label="Applications"><table>
-        <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col" class="num">Steps</th><th scope="col" class="num">Tokens</th></tr></thead>
-        <tbody>${list.map((a) => html`<tr key=${a.id}><th scope="row"><a href=${`#/applications/${a.id}`}>${a.job?.title || `Application ${a.id}`}</a><span class="sub">${a.job?.company}</span></th>
-          <td><${StatusChip} status=${a.status} />${a.dry_run && html`<span class="sub">Dry run</span>`}</td><td title=${formatDate(a.started_at)}>${formatAgo(a.started_at)}</td>
-          <td class="num">${formatNumber(a.steps)}</td><td class="num">${formatNumber((a.input_tokens || 0) + (a.output_tokens || 0))}</td></tr>`)}</tbody></table></div>`
-      : html`<${Empty} title="No applications yet"><p>Open a job and press Apply. You can watch each step here.</p><a class="btn" href="#/jobs">Go to jobs</a><//>`)}<//></div>`;
+  const actions = html`<a href="/api/applications/export.csv" download>Download as CSV</a> <a href="#/applications/practice">What the practice board received</a>`;
+  return html`<div class="page"><${PageHead} title="Applications" actions=${actions}>Claude works on one application at a time. Others wait their turn.<//>
+    <${Loaded} from=${applications}>${(list) => {
+      if (!list.length) return html`<${Empty} title="No applications yet"><p>Open a job and press Apply. You can watch each step here.</p><a class="btn" href="#/jobs">Go to jobs</a><//>`;
+      const places = queuePositions(list);
+      const shown = filterApplications(list, { q, stage });
+      const due = list.filter((a) => followUpDue(a)).length;
+      return html`<${Spend} list=${list} />
+        ${due > 0 && stage !== 'due' && html`<p class="note followups">${due === 1 ? '1 follow-up is due.' : `${due} follow-ups are due.`} <button type="button" class="linkish" onClick=${() => { setStage('due'); setQ(''); }}>Show ${due === 1 ? 'it' : 'them'}</button></p>`}
+        <div class="listtools apptools"><${TextField} type="search" label="Search applications" value=${q} onChange=${setQ} />
+          <${SelectField} label="Show" value=${stage} onChange=${setStage} options=${STAGE_FILTERS} /></div>
+        ${shown.length ? html`<div class="tablewrap" tabindex="0" role="region" aria-label="Applications"><table>
+          <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Stage and next step</th><th scope="col">Started</th><th scope="col" class="num">Tokens and cost</th></tr></thead>
+          <tbody>${shown.map((a) => html`<${Row} key=${a.id} app=${a} place=${places.get(a.id)} />`)}</tbody></table></div>`
+          : html`<${Empty} title="Nothing found"><p>No application fits that search or stage.</p><//>`}`;
+    }}<//></div>`;
 }

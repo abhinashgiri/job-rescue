@@ -1,0 +1,27 @@
+{
+  "count": 2,
+  "positions": [
+    {
+      "id": 790001,
+      "name": "Senior Software Engineer",
+      "location": "Hyderabad, India",
+      "locations": [
+        "Hyderabad, India",
+        "Remote, India"
+      ],
+      "department": "Engineering",
+      "t_create": 1764547200,
+      "canonicalPositionUrl": "https://jobs.quill.example/careers/job/790001"
+    },
+    {
+      "id": 790002,
+      "name": "Platform Engineer",
+      "location": "Bengaluru, India",
+      "locations": []
+    },
+    {
+      "id": null,
+      "name": "No id"
+    }
+  ]
+}

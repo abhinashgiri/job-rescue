@@ -9,7 +9,7 @@ import httpx
 from ..matching import parse_pay
 from ..models import Company, JobPosting, PayRange
 from .base import (
-    SourceError, as_dict, country_name, dicts, get_json, iso_utc, join_places, number, path_part, remote_from_text, text,
+    SourceError, as_dict, dicts, get_json, iso_utc, join_places, number, path_part, remote_from_text, text, with_country,
 )
 from .html import html_to_text, tidy
 
@@ -33,12 +33,13 @@ class LeverAdapter:
 
     async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]:
         path = f"/v0/postings/{path_part(company.token)}"
+        hosts = HOSTS[1:] if company.config.get("eu") else HOSTS
         try:
-            data = await get_json(http, HOSTS[0] + path, {"mode": "json"})
+            data = await get_json(http, hosts[0] + path, {"mode": "json"})
         except SourceError as exc:
-            if not exc.not_found:
+            if not exc.not_found or len(hosts) == 1:
                 raise
-            data = await get_json(http, HOSTS[1] + path, {"mode": "json"})  # EU-hosted accounts
+            data = await get_json(http, hosts[1] + path, {"mode": "json"})  # EU-hosted accounts
         if not isinstance(data, list):
             raise SourceError("the job board sent an unexpected answer")
         jobs = (self._parse(item, company) for item in dicts(data))
@@ -53,10 +54,7 @@ class LeverAdapter:
         location = join_places([text(categories.get("location")), *(text(p) for p in (others if isinstance(others, list) else []))])
         workplace = text(item.get("workplaceType")).lower().replace("-", "")
         remote = {"remote": True, "hybrid": False, "onsite": False}.get(workplace, remote_from_text(location))
-        country = country_name(item.get("country"))
-        # "Remote" alone hides the one fact that matters; Lever gives the country separately.
-        if country and (not location or location.casefold() == "remote"):
-            location = f"{location} - {country}" if location else country
+        location = with_country(location, item.get("country"))  # Lever gives it separately
 
         parts = [item.get("descriptionPlain") or html_to_text(item.get("description"))]
         for section in dicts(item.get("lists")):

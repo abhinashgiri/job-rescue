@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 import httpx
 
 from ..matching import parse_pay
 from ..models import Company, JobPosting, PayRange
-from .base import as_dict, dicts, get_json, iso_utc, job_items, number, path_part, remote_from_text, text
+from .base import as_dict, dicts, get_json, iso_utc, job_items, join_places, number, path_part, remote_from_text, text
 from .html import escaped_html_to_text
 
 API = "https://boards-api.greenhouse.io/v1/boards"
@@ -25,8 +26,20 @@ def _structured_pay(item: dict[str, Any]) -> Optional[PayRange]:
     return None
 
 
+def _merge(places: list[str]) -> str:
+    """Distinct places, without ones that an earlier one already contains ("India")."""
+    kept: list[str] = []
+    for place in places:
+        if place and not any(re.search(rf"(?<!\w){re.escape(place)}(?!\w)", k, re.I) for k in kept):
+            kept.append(place)
+    return join_places(kept)
+
+
 class GreenhouseAdapter:
     ats = "greenhouse"
+
+    async def board_name(self, token: str, http: httpx.AsyncClient) -> str:
+        return text(as_dict(await get_json(http, f"{API}/{path_part(token)}")).get("name"))
 
     async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]:
         data = await get_json(http, f"{API}/{path_part(company.token)}/jobs", {"content": "true"})
@@ -38,7 +51,9 @@ class GreenhouseAdapter:
         if not external_id or not title:
             return None
         offices = [text(o.get("name")) for o in dicts(item.get("offices"))]
-        location = text(as_dict(item.get("location")).get("name")) or "; ".join(o for o in offices if o)
+        stated = text(as_dict(item.get("location")).get("name"))
+        # The stated location is often just "Hybrid" or one of several cities; the offices say the rest.
+        location = _merge([stated, *(text(o.get("location")) or text(o.get("name")) for o in dicts(item.get("offices")))])
         description = escaped_html_to_text(item.get("content"))
         departments = [text(d.get("name")) for d in dicts(item.get("departments"))]
         return JobPosting(
@@ -48,7 +63,7 @@ class GreenhouseAdapter:
             external_id=external_id,
             title=title,
             location=location,
-            remote=remote_from_text(location),
+            remote=remote_from_text(stated or location),
             url=text(item.get("absolute_url")) or f"https://boards.greenhouse.io/{path_part(company.token)}/jobs/{external_id}",
             description_text=description,
             department=", ".join(d for d in departments if d),

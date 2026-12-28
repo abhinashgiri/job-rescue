@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "TotalJobsCount": 2,
+      "requisitionList": [
+        {
+          "Id": "55001",
+          "Title": "Software Engineer III",
+          "PrimaryLocation": "Bengaluru, Karnataka, India",
+          "PostedDate": "2026-12-10",
+          "ShortDescriptionStr": "Build payment services.",
+          "secondaryLocations": [
+            {
+              "Name": "Hyderabad, Telangana, India"
+            }
+          ]
+        },
+        {
+          "Id": "55002",
+          "Title": "DevOps Engineer",
+          "PrimaryLocation": "Mumbai, India",
+          "PostedDate": null,
+          "secondaryLocations": null
+        }
+      ]
+    }
+  ]
+}

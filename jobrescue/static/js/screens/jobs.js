@@ -1,9 +1,9 @@
 import {
   html, useApp, useLoad, useEffect, useRef, useState, useUid, PageHead, Loaded, Empty, ActionButton, SafeLink,
-  TextField, SelectField, Command,
+  TextField, TextArea, SelectField, Command,
 } from '../ui.js';
 import {
-  formatPay, formatScore, formatAgo, formatNumber, statusInfo, applyModeInfo, phaseLabel, systemName, isActive, browserWords,
+  formatPay, formatScore, formatAgo, formatNumber, statusInfo, applyModeInfo, phaseLabel, systemName, isActive, browserWords, localDay,
 } from '../format.js';
 import { safeUrl, linkUrl, linkSite } from '../url.js';
 import { trackReady } from '../state.js';
@@ -69,8 +69,10 @@ function AddByLink({ tracks, onClose }) {
     <button type="button" class="btn quiet" onClick=${onClose}>Cancel</button></div></form>`;
 }
 
-function JobRow({ job, selected, href }) {
-  return html`<li><a class="job" href=${href} aria-current=${selected ? 'true' : null}>
+function JobRow({ job, selected, href, picked, onPick }) {
+  const busy = isActive(job.application_status);
+  return html`<li><label class="pick" title=${busy ? 'An application is already in progress' : null}>
+    <input type="checkbox" checked=${picked} disabled=${busy} aria-label=${`Select ${job.title} at ${job.company}`} onChange=${(e) => onPick(e.target.checked)} /></label><a class="job" href=${href} aria-current=${selected ? 'true' : null}>
     <span class="jobmain"><span class="jobtitle">${job.title}</span>
       <span class="jobwhere">${job.company}${job.location ? `, ${job.location}` : ''}</span>
       ${formatPay(job.pay) && html`<span class="jobpay">${formatPay(job.pay)}</span>`}
@@ -79,7 +81,63 @@ function JobRow({ job, selected, href }) {
   </a></li>`;
 }
 
-function ApplyPanel({ job, tracks, trackId, onClose }) {
+/** What pressing Start will do, in the words of the current settings. */
+function ModeNote({ mode, demoOnly }) {
+  return html`<p class=${`mode ${mode.key}`}><strong>${mode.title}</strong>: ${mode.text}</p>
+    <p>${demoOnly ? 'Accounts on the practice board are pretend ones.' : mode.key === 'dry' ? 'If a site requires an account, Claude asks you before creating a real one.' : 'If a site requires an account, Claude creates one with your profile email.'}</p>`;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function BatchPanel({ jobs, onClose, onDone }) {
+  const { api } = useApp();
+  const settings = useLoad(() => api.settings());
+  const head = useRef(null);
+  useEffect(() => { head.current?.focus(); }, []);
+  return html`<section class="applypanel batch" aria-labelledby="batch-head">
+    <h3 id="batch-head" tabindex="-1" ref=${head}>Apply to ${plural(jobs.length, 'job')}?</h3>
+    <${Loaded} from=${settings}>${(s) => {
+      const mode = applyModeInfo(s);
+      return html`<${ModeNote} mode=${mode} demoOnly=${jobs.every((j) => j.ats === 'demo')} />
+        <p>Claude works through them one at a time, each with the resume of the job’s role. Jobs without a resume, or that you already applied to, are skipped. Each application uses API credit.</p>
+        <ul>${jobs.map((j) => html`<li key=${j.id}>${j.title}, ${j.company}</li>`)}</ul>
+        <div class="row"><${ActionButton} kind="primary" busyText="Adding to the queue…" onAct=${async () => {
+            onDone(await api.applyBatch(jobs.map((j) => j.id), s.apply_mode));
+          }}>${mode.key === 'dry' ? `Start ${plural(jobs.length, 'dry run')}` : `Start ${plural(jobs.length, 'application')}`}<//>
+          <button type="button" class="btn quiet" onClick=${onClose}>Not now</button>
+          <a href="#/settings">Change the mode in Settings</a></div>`;
+    }}<//></section>`;
+}
+
+function BatchResult({ result, names, onClose }) {
+  const head = useRef(null);
+  useEffect(() => { head.current?.focus(); }, []);
+  const { queued, skipped } = result;
+  return html`<section class="applypanel batchresult" aria-labelledby="result-head">
+    <h3 id="result-head" tabindex="-1" ref=${head}>${plural(queued.length, 'application')} added to the queue${skipped.length ? `, ${skipped.length} skipped` : ''}</h3>
+    ${skipped.length > 0 && html`<ul>${skipped.map((s) => html`<li key=${s.job_id}><strong>${names.get(s.job_id) || `Job ${s.job_id}`}</strong>: ${s.reason}</li>`)}</ul>`}
+    <div class="row">${queued.length > 0 && html`<a class="btn" href="#/applications">Watch them in Applications</a>`}
+      <button type="button" class="btn quiet" onClick=${onClose}>Close</button></div></section>`;
+}
+
+function ManualPanel({ job, onClose }) {
+  const { api, hub } = useApp();
+  const [day, setDay] = useState(localDay());
+  const [notes, setNotes] = useState('');
+  return html`<form class="applypanel" onSubmit=${(e) => e.preventDefault()} aria-label="Record an application you made yourself">
+    <h3>Record an application you made yourself</h3>
+    <p>Nothing is sent. The job goes into your Applications list so you can track it.</p>
+    <${TextField} type="date" label="Date you applied" max=${localDay()} value=${day} onChange=${setDay} />
+    <${TextArea} rows=${2} label="Notes" value=${notes} onChange=${setNotes} />
+    <div class="row"><${ActionButton} kind="primary" busyText="Saving…" done="Recorded" onAct=${async () => {
+        const app = await api.recordApplication({ job_id: job.id, applied_on: day || null, notes });
+        hub.emit('application', { id: app.id });
+        location.hash = `#/applications/${app.id}`;
+      }}>Record it<//>
+      <button type="button" class="btn quiet" onClick=${onClose}>Not now</button></div></form>`;
+}
+
+function ApplyPanel({ job, tracks, trackId, onClose, onRefused }) {
   const { api, health, serverMode, browserView } = useApp();
   const settings = useLoad(() => api.settings()); // read again now: the mode may have changed since the page opened
   const head = useRef(null);
@@ -91,15 +149,21 @@ function ApplyPanel({ job, tracks, trackId, onClose }) {
       const mode = applyModeInfo(s);
       const blocked = !track ? 'Choose a role above first, so Claude knows which resume to use.'
         : !trackReady(track) ? 'This role has no resume yet.' : '';
-      return html`<p class=${`mode ${mode.key}`}><strong>${mode.title}</strong>: ${mode.text}</p>
-        <p>${track && trackReady(track) ? `${browserWords({ serverMode, browserView }).apply} the resume “${track.resume_filename}”. ` : ''}${job.ats === 'demo' ? 'Accounts on the practice board are pretend ones.' : mode.key === 'dry' ? 'If the site requires an account, Claude asks you before creating a real one.' : 'If the site requires an account, Claude creates one with your profile email.'}</p>
-        ${job.application_id && html`<p class="note">You already have an application for this job. Applying again starts a new one.</p>`}
+      return html`<${ModeNote} mode=${mode} demoOnly=${job.ats === 'demo'} />
+        ${track && trackReady(track) && html`<p>${browserWords({ serverMode, browserView }).apply} the resume “${track.resume_filename}”.</p>`}
+        ${job.duplicate_warning ? html`<p class="note bad duplicate" role="alert">${job.duplicate_warning} Applying twice can count against you.</p>` : job.application_id && html`<p class="note">You already have an application for this job. Applying again starts a new one.</p>`}
         ${health && !health.playwright_ready && (serverMode ? html`<p class="note">The browser is not ready on the server. Check the server’s log.</p>` : html`<div class="note"><p>The browser is not installed yet. Run this once in a terminal:</p><${Command} text="python -m playwright install chromium" /></div>`)}
         ${blocked && html`<p class="note bad">${blocked} <a href="#/tracks">Open Roles and resumes</a></p>`}
         <div class="row"><${ActionButton} kind="primary" disabled=${Boolean(blocked)} busyText="Starting…" onAct=${async () => {
-            const app = await api.apply(job.id, { track_id: Number(trackId), mode: s.apply_mode });
-            location.hash = `#/applications/${app.id}`;
-          }}>${mode.key === 'dry' ? 'Start dry run' : 'Start application'}<//>
+            const body = { track_id: Number(trackId), mode: s.apply_mode };
+            try {
+              const app = await api.apply(job.id, job.duplicate_warning ? { ...body, again: true } : body);
+              location.hash = `#/applications/${app.id}`;
+            } catch (error) {
+              if (error.status === 409) onRefused(); // read the job again: the reason may be new
+              throw error;
+            }
+          }}>${job.duplicate_warning ? 'Apply again anyway' : mode.key === 'dry' ? 'Start dry run' : 'Start application'}<//>
           <button type="button" class="btn quiet" onClick=${onClose}>Not now</button>
           <a href="#/settings">Change the mode in Settings</a></div>`;
     }}<//></section>`;
@@ -111,6 +175,7 @@ function JobDetail({ id, tracks, onChanged, back }) {
   const { api, toast, serverMode } = useApp();
   const load = useLoad(() => api.job(id), [id], { topics: ['jobs', 'application'] });
   const [applying, setApplying] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [moving, setMoving] = useState(false);
   const head = useRef(null);
   const trackField = useUid('track');
@@ -151,7 +216,8 @@ function JobDetail({ id, tracks, onChanged, back }) {
           ${tracks.map((t) => html`<option key=${t.id} value=${t.id} selected=${t.id === Number(trackId)}>${t.name}${trackReady(t) ? ` (${t.resume_filename})` : ' (no resume)'}</option>`)}
         </select>${!tracks.length && html`<a href="#/tracks">Add a role first</a>`}
         <p class="hint" id=${`${trackField}-hint`}>${pinned ? 'You chose this role. Searches will not change it.' : trackId === '' ? 'The title matches none of your roles.' : 'Matched from the job title. Change it to use another resume.'}</p></div>
-      ${applying && !active ? html`<${ApplyPanel} job=${job} tracks=${tracks} trackId=${trackId} onClose=${() => setApplying(false)} />` : html`
+      ${applying && !active ? html`<${ApplyPanel} job=${job} tracks=${tracks} trackId=${trackId} onClose=${() => setApplying(false)} onRefused=${load.reload} />`
+        : recording && !active ? html`<${ManualPanel} job=${job} onClose=${() => setRecording(false)} />` : html`
       <div class="row main">
         ${active
           ? html`<a class="btn primary" href=${`#/applications/${job.application_id}`}>Open the application</a>`
@@ -160,6 +226,7 @@ function JobDetail({ id, tracks, onChanged, back }) {
           : html`<${ActionButton} onAct=${setState('saved')} done="Saved">Save<//>`}
         ${job.user_state === 'hidden' ? html`<${ActionButton} onAct=${setState('new')} done="Back in your lists">Unhide<//>`
           : html`<${ActionButton} onAct=${setState('hidden')} done="Hidden">Hide<//>`}
+        ${!active && job.application_status !== 'submitted' && html`<button type="button" class="btn quiet" onClick=${() => setRecording(true)}>I applied myself</button>`}
         ${job.application_id && !active && html`<a href=${`#/applications/${job.application_id}`}>Last application: ${statusInfo(job.application_status).label}</a>`}
       </div>`}
       ${!job.passed_filters && job.filter_reasons.length > 0 && html`<section class="note bad"><${Bullets} title="Why it was filtered out" items=${job.filter_reasons} /></section>`}
@@ -174,7 +241,7 @@ function JobDetail({ id, tracks, onChanged, back }) {
 }
 
 export function Jobs({ route }) {
-  const { api, memo } = useApp();
+  const { api, memo, hub } = useApp();
   const view = VIEWS.some(([k]) => k === route.params.view) ? route.params.view : (memo.jobs?.view || 'matches');
   const [q, setQ] = useState(memo.jobs?.q || '');
   const [query, setQuery] = useState(memo.jobs?.q || '');
@@ -182,6 +249,16 @@ export function Jobs({ route }) {
   const [page, setPage] = useState(memo.jobs?.view === view ? memo.jobs?.page || 0 : 0);
   const [adding, setAdding] = useState(false);
   memo.jobs = { view, q, track, page };
+  const [picked, setPicked] = useState(() => new Map()); // job id -> job; kept across pages of one list
+  const [asking, setAsking] = useState(false);
+  const [result, setResult] = useState(null);
+  useEffect(() => { setPicked(new Map()); setAsking(false); }, [view]);
+  const pick = (list, on) => setPicked((old) => {
+    const next = new Map(old);
+    list.forEach((job) => { if (on) next.set(job.id, job); else next.delete(job.id); });
+    return next;
+  });
+  const chosen = [...picked.values()];
 
   const tracks = useLoad(() => api.tracks());
   const [searching, setSearching] = useState(false);
@@ -218,9 +295,18 @@ export function Jobs({ route }) {
     <div class="split"><section class="list" aria-label="Job list">
       <div class="listtools"><${TextField} type="search" label="Search these jobs" value=${q} onChange=${setQ} />
         <${SelectField} label="Role" value=${track} onChange=${(v) => { setTrack(v); setPage(0); }} options=${[['', 'All roles'], ...trackList.map((t) => [t.id, t.name])]} /></div>
+      ${result && html`<${BatchResult} result=${result.reply} names=${result.names} onClose=${() => setResult(null)} />`}
       <${Loaded} from=${jobs}>${(data) => (data.items.length ? html`
         <p class="muted total" role="status">${data.total === 1 ? '1 job' : `${formatNumber(data.total)} jobs`}</p>
-        <ul class="joblist">${data.items.map((job) => html`<${JobRow} key=${job.id} job=${job} selected=${String(job.id) === id} href=${`#/jobs/${job.id}?view=${view}`} />`)}</ul>
+        <div class="row picktools">
+          <button type="button" class="btn primary small" disabled=${!chosen.length || asking} onClick=${() => { setResult(null); setAsking(true); }}>Apply to selected (${chosen.length})</button>
+          <button type="button" class="btn small" onClick=${() => pick(data.items.filter((job) => !isActive(job.application_status)), true)}>Select all on this page</button>
+          ${chosen.length > 0 && html`<button type="button" class="btn quiet small" onClick=${() => { setPicked(new Map()); setAsking(false); }}>Clear</button>`}</div>
+        ${asking && chosen.length > 0 && html`<${BatchPanel} jobs=${chosen} onClose=${() => setAsking(false)} onDone=${(reply) => {
+          setResult({ reply, names: new Map(chosen.map((job) => [job.id, `${job.title}, ${job.company}`])) });
+          setPicked(new Map()); setAsking(false); hub.emit('application');
+        }} />`}
+        <ul class="joblist">${data.items.map((job) => html`<${JobRow} key=${job.id} job=${job} selected=${String(job.id) === id} picked=${picked.has(job.id)} onPick=${(on) => pick([job], on)} href=${`#/jobs/${job.id}?view=${view}`} />`)}</ul>
         ${data.total > PAGE && html`<div class="row pager"><button type="button" class="btn" disabled=${page === 0} onClick=${() => setPage(page - 1)}>Previous</button>
           <span>${page * PAGE + 1} to ${Math.min(data.total, (page + 1) * PAGE)}</span>
           <button type="button" class="btn" disabled=${(page + 1) * PAGE >= data.total} onClick=${() => setPage(page + 1)}>Next</button></div>`}`

@@ -225,6 +225,7 @@ class PlaywrightSession:
 
     async def _locate(self, ref: str) -> Any:
         page = self._current()
+        self._opened.clear()  # only a tab that this action opens is followed, not one the user opened
         frame = self._ref_frames.get(ref)
         if frame is None or not re.fullmatch(r"(f\d+-)?e\d+", ref):
             raise BrowserError(f"There is no element {ref} on the page. Take a snapshot and use a ref from it.")
@@ -407,7 +408,6 @@ class PlaywrightSession:
 
     async def click(self, ref: str) -> None:
         locator = await self._locate(ref)
-        self._opened.clear()
         try:
             await locator.click()
         except Exception as exc:
@@ -416,6 +416,7 @@ class PlaywrightSession:
 
     async def press_key(self, key: str) -> None:
         page = self._current()
+        self._opened.clear()
         try:
             await page.keyboard.press(key)
         except Exception as exc:
@@ -470,6 +471,8 @@ class PlaywrightSession:
             self._raise(exc, "Could not take a screenshot")
 
     async def bring_to_front(self) -> None:
+        """Show the agent's own tab, and stay on it whatever else was opened meanwhile."""
+        self._opened.clear()
         try:
             await self._current().bring_to_front()
         except BrowserClosed:

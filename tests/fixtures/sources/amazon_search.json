@@ -1,0 +1,24 @@
+{
+  "error": null,
+  "hits": 2,
+  "jobs": [
+    {
+      "id": "uuid-1",
+      "id_icims": "3000123",
+      "title": "Software Development Engineer II",
+      "job_path": "/en/jobs/3000123/software-development-engineer-ii",
+      "normalized_location": "Hosur, Tamil Nadu, IND",
+      "posted_date": "December 14, 2026",
+      "description_short": "Build things.",
+      "basic_qualifications": "- 3+ years of non-internship professional software development experience<br/>- Java",
+      "preferred_qualifications": "- 9+ years of experience",
+      "job_category": "Software Development"
+    },
+    {
+      "id_icims": "3000124",
+      "title": "Systems Engineer",
+      "location": "IN, KA, Bengaluru",
+      "job_path": ""
+    }
+  ]
+}

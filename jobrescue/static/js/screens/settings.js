@@ -1,5 +1,5 @@
 import {
-  html, useApp, useDraft, useUid, PageHead, Loaded, SaveBar, NumberField, SelectField, Check,
+  html, useApp, useDraft, useLoad, useState, useUid, PageHead, Loaded, SaveBar, NumberField, SelectField, TextField, Check, ActionButton,
 } from '../ui.js';
 import { KeyPanel } from '../key.js';
 
@@ -20,9 +20,10 @@ function Form({ saved }) {
   const put = (key) => (value) => draft.set({ [key]: value });
   async function save() {
     const sent = draft.current();
-    const { api_key_set, credential_source, ...patch } = sent;
+    // notify_new_matches is saved by its own card below; an old copy here must not undo it.
+    const { api_key_set, credential_source, notify_new_matches, ...patch } = sent;
     if (!patch.model.trim()) throw new Error('Enter a model name.');
-    const next = await api.saveSettings({ ...patch, model: patch.model.trim() });
+    const next = await api.saveSettings({ ...patch, model: patch.model.trim(), scoring_model: (patch.scoring_model || '').trim() });
     draft.clear(sent);
     setSettings(next);
     refresh();
@@ -38,7 +39,11 @@ function Form({ saved }) {
       <div class="field"><label for=${model}>Model</label><input id=${model} list=${`${model}-l`} value=${s.model} spellcheck="false" onInput=${(e) => put('model')(e.target.value)} />
         <datalist id=${`${model}-l`}>${MODELS.map((m) => html`<option key=${m} value=${m}></option>`)}</datalist><p class="hint">Default: claude-opus-5-6</p></div>
       <${SelectField} label="Effort" value=${s.effort} options=${EFFORTS} onChange=${put('effort')} hint="Higher effort is slower and uses more tokens." />
-      <${NumberField} label="Most steps in one application" min=${1} value=${s.max_agent_steps} empty=${80} onChange=${put('max_agent_steps')} hint="Claude stops after this many, which limits the cost of a form that goes wrong." /></div></fieldset>
+      <${NumberField} label="Most steps in one application" min=${1} value=${s.max_agent_steps} empty=${80} onChange=${put('max_agent_steps')} hint="Claude stops after this many, which limits the cost of a form that goes wrong." />
+      <${TextField} label="Model for fit scores and reading resumes" list=${`${model}-l`} spellcheck="false" value=${s.scoring_model} placeholder="Same as the model above" onChange=${put('scoring_model')}
+        hint="Leave empty to use the model above. A smaller one such as claude-haiku-5-5 costs much less but judges less carefully. It is your choice." />
+      <${NumberField} label="Daily token budget for applications" value=${s.daily_token_budget} empty=${0} onChange=${put('daily_token_budget')}
+        hint="Empty means no limit. Once applications started today have used this many tokens, new ones are refused until tomorrow. Ones already running or queued still finish, so the total can go over. Fit scores do not count." /></div></fieldset>
     <fieldset class="group"><legend>Search</legend><div class="grid">
       <${Check} kind="switch" label="Score fit with Claude" checked=${s.score_with_claude} onChange=${put('score_with_claude')} hint="Compares each job that passes your filters with your resume. Uses API credit." />
       <${NumberField} label="Most jobs to score in one search" value=${s.max_scores_per_search} empty=${0} onChange=${put('max_scores_per_search')} />
@@ -47,10 +52,52 @@ function Form({ saved }) {
     <${SaveBar} draft=${draft} label="Save settings" onSave=${save} /></form>`;
 }
 
+const ALERT_FIELDS = [
+  ['ntfy_topic', 'ntfy topic', 'Pick a name nobody could guess: anyone who knows it can read your alerts.'],
+  ['ntfy_token', 'ntfy access token', 'Only if your topic needs one.'],
+  ['telegram_bot_token', 'Telegram bot token', 'From @BotFather in Telegram.'],
+  ['telegram_chat_id', 'Telegram chat ID', 'The chat your bot writes to.'],
+];
+const CHANNELS = { ntfy: 'ntfy', telegram: 'Telegram' };
+
+/** Values go in and never come back: the server only says which ones it holds. */
+function Alerts() {
+  const { api, setSettings, toast } = useApp();
+  const load = useLoad(() => api.notifications());
+  const [typed, setTyped] = useState({});
+  const filled = Object.fromEntries(Object.entries(typed).filter(([, value]) => value.trim()));
+  async function save() {
+    load.setData(await api.saveNotifications(filled));
+    setTyped({});
+  }
+  async function toggle(data, on) {
+    load.setData({ ...data, notify_new_matches: on });
+    try { setSettings(await api.saveSettings({ notify_new_matches: on })); } catch (error) {
+      load.setData(data);
+      toast(error.message, 'error');
+    }
+  }
+  return html`<section class="group alerts" aria-labelledby="alerts-head"><h2 id="alerts-head">Push alerts</h2>
+    <p class="hint">Get a message on your phone through ntfy or a Telegram bot. The text of each alert passes through that service.</p>
+    <${Loaded} from=${load}>${(data) => html`
+      <p class="channels" role="status">${data.configured.length ? `Set up: ${data.configured.map((c) => CHANNELS[c] || c).join(' and ')}.` : 'Not set up yet.'}</p>
+      <${Check} kind="switch" label="Tell me about new matches" checked=${data.notify_new_matches} hint="Sends an alert when a search finds new jobs that match."
+        onChange=${(on) => toggle(data, on)} />
+      <form onSubmit=${(e) => e.preventDefault()}><div class="grid">${ALERT_FIELDS.map(([key, label, hint]) => {
+        const has = data.saved?.includes(key);
+        return html`<div key=${key}><${TextField} type="password" autocomplete="off" label=${label} hint=${hint} value=${typed[key] || ''}
+            placeholder=${has ? 'Saved. Type to replace it' : ''} onChange=${(value) => setTyped((old) => ({ ...old, [key]: value }))} />
+          ${has && html`<${ActionButton} kind="quiet small" done="Removed" aria-label=${`Remove ${label}`} onAct=${async () => { load.setData(await api.saveNotifications({ [key]: '' })); }}>Remove<//>`}</div>`;
+      })}</div>
+      <div class="row"><${ActionButton} kind="primary" busyText="Saving…" done="Saved" disabled=${!Object.keys(filled).length} onAct=${save}>Save alerts<//>
+        <${ActionButton} busyText="Sending…" done="Test alert sent. Check your phone." disabled=${!data.configured.length} onAct=${() => api.testNotifications()}>Send a test<//></div></form>`}<//></section>`;
+}
+
 export function Settings() {
   const { settings, settingsLoad, health } = useApp();
   return html`<div class="page narrow"><${PageHead} title="Settings" />
     <${Loaded} from=${settingsLoad}>${() => html`<${Form} saved=${settings} />`}<//>
     <section class="group"><h2>Claude credentials</h2><${KeyPanel} /></section>
+    <${Alerts} />
     ${health && html`<p class="muted usage">Job Rescue ${health.version}. Your data is in ${health.data_dir}</p>`}</div>`;
 }

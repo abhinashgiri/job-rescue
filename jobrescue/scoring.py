@@ -90,5 +90,10 @@ def verdict_for(score: int) -> str:
 
 async def score_fit(job: Job, track: Track, profile: Profile) -> FitScore:
     """Raises llm.LLMError when Claude gives nothing usable."""
-    fit = await llm.structured(system=SYSTEM, user=build_prompt(job, track, profile), schema=FitScore)
+    fit = await llm.structured(
+        system=SYSTEM,
+        user=build_prompt(job, track, profile),
+        schema=FitScore,
+        model_override=llm.scoring_model(),
+    )
     return fit.model_copy(update={"verdict": verdict_for(fit.score)})

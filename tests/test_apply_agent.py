@@ -394,7 +394,8 @@ async def test_token_accounting():
     )
     manager, _, _ = make([form_page()], [first, second])
     app = await ended(manager, await manager.start(job))
-    assert (app.input_tokens, app.output_tokens, app.steps) == (1137, 23, 2)
+    # Cache reads are priced apart, so they are counted apart.
+    assert (app.input_tokens, app.cache_read_tokens, app.output_tokens, app.steps) == (137, 1000, 23, 2)
 
 
 async def test_interrupted_runs_are_marked_when_the_app_restarts():
@@ -673,3 +674,72 @@ def test_log_handler_is_attached_once_and_hides_other_modules_exception_text():
     except ValueError:
         logging.getLogger("jobrescue.services").exception("search failed")
     assert "search failed" in log_text() and "ValueError" in log_text() and word not in log_text()
+
+
+async def test_a_consent_label_with_quote_marks_is_asked_about_once():
+    """The listing shows " as ', so that is how the model quotes the label back."""
+    label = 'I have read the "Candidate Notice" and agree to it'
+    job = seed(dry_run=True)
+    box = E("e4", "checkbox", label=label, checked=False, required=True)
+    manager, browser, model = make([form_page(box)], [
+        ask("May I tick this?", label.replace('"', "'"), ["Yes", "No"], True),
+        ("set_checked", {"ref": "e4", "checked": True, "source": "user"}), fill_calls(), READY,
+    ])
+    app_id = await manager.start(job)
+    await until(app_id, "needs_answer")
+    await manager.answer(app_id, "Yes")
+    app = await ended(manager, app_id)
+    assert app.status == "filled_not_submitted" and ("set_checked", "e4", True) in browser.actions
+
+
+async def test_a_remembered_answer_fits_the_same_question_with_another_mark():
+    job = seed(dry_run=True)
+    manager, _, _ = make([form_page()], [ask("Veteran status", "Veteran status *"), fill_calls(), READY])
+    app_id = await manager.start(job)
+    await until(app_id, "needs_answer")
+    await manager.answer(app_id, "I am not a veteran", remember=True)
+    await ended(manager, app_id)
+    assert repo.list_answers()[0].question == "Veteran status"
+    manager, _, model = make([form_page()], [ask("Please choose", "Veteran status (optional)"), fill_calls(), READY])
+    app = await ended(manager, await manager.start(job))
+    assert app.status == "filled_not_submitted" and "I am not a veteran" in result_texts(model)[0]
+
+
+async def test_a_rejected_form_is_checked_for_empty_fields_again():
+    """Browsers empty file fields when a site shows the form again with errors."""
+    job = seed(mode="auto")
+    page = form_page()
+
+    def reject(browser):
+        for el, ref in zip(page.elements, ("e11", "e12", "e13", "e19")):
+            el.ref = ref
+        page.elements[2].value = ""
+        page.errors = ["Email: use your work address"]
+
+    again = ("ready_to_submit", {"ref": "e19", "summary": "Again."})
+    manager, _, model = make(
+        [page], [READY, fill_calls(), READY, again, ("finish", {"outcome": "failed", "summary": "Rejected."})],
+        on_click={"e9": reject},
+    )
+    await ended(manager, await manager.start(job))
+    refusals = [r["content"] for r in model.results() if r.get("is_error")]
+    assert len(refusals) == 2 and "Attach" in refusals[1] and "First name" not in refusals[1]
+
+
+async def test_the_review_does_not_blame_the_site_for_the_agents_own_entries():
+    job = seed()
+    page = form_page(E("e4", label="Prefilled", value="by the site"))
+
+    def redraw(browser):  # same form, same values, new elements
+        for el in page.elements:
+            el.ref += "0"
+
+    ready = ("ready_to_submit", {"ref": "e90", "summary": "Again."})
+    manager, _, _ = make([page], [fill_calls(), READY, ready], on_click={"e9": redraw})
+    app_id = await manager.start(job)
+    app = await until(app_id, "ready_to_submit")
+    assert "- Prefilled: by the site" in app.pending.prompt
+    await manager.approve_submit(app_id)
+    app = await until(app_id, "ready_to_submit")
+    assert "- Prefilled: by the site" in app.pending.prompt and "First name: Asha" not in app.pending.prompt
+    await manager.cancel(app_id)

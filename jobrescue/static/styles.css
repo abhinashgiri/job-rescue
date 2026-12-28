@@ -168,6 +168,8 @@ progress { width: 100%; max-width: 34rem; height: .6rem; accent-color: var(--dee
 .score.strong { color: var(--good); } .score.good { color: var(--deep); } .score.poor { color: var(--bad); }
 .status { display: inline-block; font-size: .87rem; font-weight: 600; padding: .1rem .55rem; border-radius: 4px; background: var(--sunk); border: 1px solid var(--line); }
 .status.you { background: var(--buoy); border-color: var(--buoy); color: var(--on-buoy); } .status.claude { background: var(--wash); border-color: var(--wash); } .status.good { background: var(--good-wash); border-color: var(--good-wash); color: var(--good); } .status.bad { background: var(--bad-wash); border-color: var(--bad-wash); color: var(--bad); }
+.joblist li { display: flex; } .joblist .job { flex: 1; min-width: 0; } .pick { flex: none; display: flex; align-items: center; padding: 0 .2rem 0 .9rem; cursor: pointer; } .pick input { margin: 0; }
+.picktools { margin-bottom: .6rem; } .batch, .batchresult { background: var(--paper); margin-bottom: .8rem; } .batch ul, .batchresult ul { padding-left: 1.15rem; max-height: 14rem; overflow-y: auto; }
 .pager { justify-content: center; margin-top: .8rem; }
 .detail { background: var(--paper); border-radius: 6px; padding: 1.25rem 1.5rem; min-width: 0; position: sticky; top: .5rem; max-height: calc(100vh - 1rem); overflow-y: auto; } .detail.blank { background: none; border: 1px dashed var(--line); }
 .detail h2 { font-size: 1.35rem; } .detail section { margin-top: 1.25rem; } .detail section.note { margin-top: .9rem; }
@@ -194,6 +196,9 @@ blockquote { border-left: 5px solid var(--buoy-line); background: var(--paper); 
 .filledbox { margin-bottom: 1rem; }
 .timeline ol { list-style: none; margin-top: .5rem; } .timeline li { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: .75rem; padding: .35rem 0; } .timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .ev-error > div { color: var(--bad); } .ev-tool > div { color: var(--muted); }
+.tracker { display: grid; gap: .8rem; } .tracker > .field { max-width: 20rem; } .tracker .savebar { margin: 0; }
+.apptools { margin-bottom: .8rem; } .spend { margin-bottom: .6rem; } .sub.due { color: var(--bad); font-weight: 600; }
+.pagehead .actions { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; }
 .usage { margin-top: 1.5rem; font-size: .9rem; overflow-wrap: anywhere; }
 
 @media (max-width: 1099px) {

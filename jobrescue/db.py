@@ -136,6 +136,15 @@ CREATE TABLE IF NOT EXISTS demo_submissions (
 # a fresh database and an existing one take the same path: SCHEMA creates the base tables,
 # then every entry whose column is missing is added. Entries: (table, column, column DDL).
 MIGRATIONS: list[tuple[str, str, str]] = [
+    ("applications", "stage", "TEXT NOT NULL DEFAULT ''"),
+    ("applications", "stage_updated_at", "TEXT NOT NULL DEFAULT ''"),
+    ("applications", "notes", "TEXT NOT NULL DEFAULT ''"),
+    ("applications", "next_step", "TEXT NOT NULL DEFAULT ''"),
+    ("applications", "follow_up_on", "TEXT NOT NULL DEFAULT ''"),
+    ("applications", "cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("applications", "model", "TEXT NOT NULL DEFAULT ''"),
+    ("companies", "config", "TEXT NOT NULL DEFAULT '{}'"),  # JSON object, see models.Company
+    ("jobs", "notified_at", "TEXT NOT NULL DEFAULT ''"),  # set once the job needs no push alert any more
 ]
 
 

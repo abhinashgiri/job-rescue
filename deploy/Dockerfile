@@ -33,6 +33,7 @@ ENV JOBRESCUE_MODE=server \
     JOBRESCUE_HOME=/data \
     JOBRESCUE_NO_KEYRING=1 \
     JOBRESCUE_CHROMIUM_NO_SANDBOX=1 \
+    JOBRESCUE_STARTUP_CHECK=1 \
     DISPLAY=:99
 
 # Mount a persistent volume at /data. There is deliberately no VOLUME line: some hosts

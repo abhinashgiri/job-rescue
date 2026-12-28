@@ -1,0 +1,39 @@
+{
+  "name": "Copperleaf",
+  "jobs": [
+    {
+      "title": "Backend Engineer",
+      "shortcode": "AB12CD34EF",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "country": "India",
+      "department": "Engineering",
+      "telecommuting": false,
+      "url": "https://apply.workable.com/j/AB12CD34EF",
+      "application_url": "https://apply.workable.com/j/AB12CD34EF/apply",
+      "published_on": "2026-12-03",
+      "locations": [
+        {
+          "city": "Bengaluru",
+          "country": "India"
+        },
+        {
+          "city": "Pune",
+          "country": "India"
+        }
+      ]
+    },
+    {
+      "title": "SRE",
+      "shortcode": "FF00FF00FF",
+      "city": "",
+      "country": "India",
+      "telecommuting": true,
+      "locations": null
+    },
+    {
+      "title": null,
+      "shortcode": "X"
+    }
+  ]
+}

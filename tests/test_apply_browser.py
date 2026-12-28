@@ -222,6 +222,27 @@ async def test_follows_a_new_tab_and_notices_a_closed_window():
         s.current_url()
 
 
+async def test_a_tab_the_user_opened_is_not_followed():
+    """The user opens their inbox for a code; the agent's next action belongs to the form."""
+    page, _ = make_page()
+    s, context, _ = await session(page)
+    await s.snapshot()
+    inbox, _ = make_page()
+    inbox.url = "https://mail.example/inbox"
+    context.pages = [page, inbox]
+    s._on_page(inbox)
+    await s.fill("e1", "Asha")
+    assert s.current_url() == URL
+    s._on_page(inbox)
+    await s.press_key("Tab")
+    assert s.current_url() == URL
+    s._on_page(inbox)
+    await s.bring_to_front()
+    page.bring_to_front.assert_awaited()
+    await s.wait(1)
+    assert s.current_url() == URL
+
+
 async def test_dialogs_are_dismissed_and_reported():
     page, _ = make_page()
     s, _, _ = await session(page)

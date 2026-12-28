@@ -77,6 +77,19 @@ test('formatters', () => {
   assert.equal(format.formatAgo('nonsense'), '');
 });
 
+test('tracking helpers', () => {
+  const list = [{ id: 3, status: 'queued' }, { id: 1, status: 'running' }, { id: 2, status: 'queued' }];
+  assert.deepEqual([...format.queuePositions(list)], [[2, 1], [3, 2]]);
+  assert.equal(format.formatCost(0.004), 'less than $0.01');
+  assert.equal(format.formatCost(1.5), 'about $1.50');
+  assert.equal(format.formatCost(null), '');
+  assert.equal(format.followUpDue({ follow_up_on: '2026-12-28' }, '2026-12-28'), true);
+  assert.equal(format.followUpDue({ follow_up_on: '2026-12-29' }, '2026-12-28'), false);
+  assert.equal(format.followUpDue({ follow_up_on: '2026-12-01', stage: 'rejected' }, '2026-12-28'), false);
+  assert.equal(format.localDay(new Date(2026, 0, 5)), '2026-01-05');
+  assert.deepEqual(format.filterApplications([{ id: 1, stage: '' }, { id: 2, stage: 'offer' }], { stage: 'none' }).map((a) => a.id), [1]);
+});
+
 test('the apply mode shown is the one that will happen', () => {
   assert.equal(format.applyModeInfo({ dry_run: true, apply_mode: 'auto' }).key, 'dry');
   assert.equal(format.applyModeInfo(null).key, 'dry');

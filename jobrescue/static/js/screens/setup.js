@@ -2,6 +2,7 @@ import { html, useApp, useLoad, PageHead, Command, Problem } from '../ui.js';
 import { setupProgress } from '../state.js';
 import { KeyPanel } from '../key.js';
 import { browserWords } from '../format.js';
+import { SystemCheck } from './systemcheck.js';
 
 function Step({ done, optional, title, children }) {
   return html`<li class=${`step ${done ? 'done' : ''}`}>
@@ -51,6 +52,7 @@ export function Setup() {
         <a class="btn" href="#/jobs">Find practice jobs</a>${' '}
         <a href="/demo/" target="_blank" rel="noopener noreferrer">Look at the practice board</a><//>
     </ol>
+    <${SystemCheck} />
     <section class="limits" aria-labelledby="limits"><h2 id="limits">What this can and can’t do</h2>
       <ul>
         <li>It searches the public job boards of the companies on your list (Greenhouse, Lever, Ashby and SmartRecruiters), plus any posting you add by link.</li>
