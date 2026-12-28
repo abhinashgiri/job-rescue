@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS demo_submissions (
 """
 
 
+# Columns added after the first release. New columns go HERE (never into SCHEMA above), so
+# a fresh database and an existing one take the same path: SCHEMA creates the base tables,
+# then every entry whose column is missing is added. Entries: (table, column, column DDL).
+MIGRATIONS: list[tuple[str, str, str]] = [
+]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, ddl in MIGRATIONS:
+        have = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -163,6 +177,7 @@ def connect() -> sqlite3.Connection:
     key = str(path)
     if key not in _initialised:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
         _initialised.add(key)
     return conn
