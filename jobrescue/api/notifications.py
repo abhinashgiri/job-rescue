@@ -8,12 +8,13 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .. import config, services
+from .. import config, notify
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/notifications")
 
 SECRETS = ("ntfy_topic", "ntfy_token", "telegram_bot_token", "telegram_chat_id")
+_NAMES = {"telegram": "Telegram"}
 
 
 class NotificationsIn(BaseModel):
@@ -26,20 +27,15 @@ class NotificationsIn(BaseModel):
 
 
 class NotificationsOut(BaseModel):
-    configured: list[str]  # channels that have all they need
+    configured: list[str]  # channels that have all they need, from here or the environment
     saved: list[str]  # names of the stored values, never the values
     notify_new_matches: bool
 
 
 def _state() -> NotificationsOut:
     saved = [name for name in SECRETS if config.get_secret(name)]
-    configured = []
-    if "ntfy_topic" in saved:
-        configured.append("ntfy")
-    if "telegram_bot_token" in saved and "telegram_chat_id" in saved:
-        configured.append("telegram")
     return NotificationsOut(
-        configured=configured, saved=saved, notify_new_matches=config.get_settings().notify_new_matches
+        configured=notify.configured(), saved=saved, notify_new_matches=config.get_settings().notify_new_matches
     )
 
 
@@ -64,17 +60,16 @@ def put_notifications(body: NotificationsIn) -> NotificationsOut:
 
 @router.post("/test")
 async def test_notifications() -> dict[str, Any]:
-    if not _state().configured:
+    channels = notify.configured()
+    if not channels:
         raise HTTPException(409, "Set up ntfy or Telegram first.")
     try:
-        from .. import notify
-    except ImportError as exc:
-        raise HTTPException(503, "Push alerts are not available in this version of the app.") from exc
-    try:
-        result = await services.maybe_await(notify.send("Job Rescue test", "Push alerts from Job Rescue work."))
+        delivered = await notify.send("Job Rescue test", "Push alerts from Job Rescue work.", click_url=None)
     except Exception as exc:  # noqa: BLE001 - its text could hold a token (Telegram puts it in the URL)
         log.warning("test push failed: %s", type(exc).__name__)
-        raise HTTPException(502, "The test alert could not be sent. Check the values you saved.") from exc
-    if result is False:
-        raise HTTPException(502, "The test alert could not be sent. Check the values you saved.")
-    return {"ok": True}
+        delivered = []
+    failed = [_NAMES.get(c, c) for c in channels if c not in delivered]
+    if failed:
+        also = " The other one arrived." if delivered else ""
+        raise HTTPException(502, f"The test alert could not be sent through {' or '.join(failed)}. Check the values you saved.{also}")
+    return {"ok": True, "delivered": delivered}

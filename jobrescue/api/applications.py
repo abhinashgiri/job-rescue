@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from .. import db, repo, services, tracker
-from ..models import ACTIVE_STATUSES, Application, ApplicationStatus, Stage
+from ..models import ACTIVE_STATUSES, Application, ApplicationStatus, Stage, WAITING_STATUSES
 from .deps import refusal, require_application, require_job
 
 router = APIRouter(prefix="/applications")
@@ -133,6 +133,13 @@ async def resume(application_id: int) -> Application:
 async def submit(application_id: int) -> Application:
     _require_status(application_id, ("ready_to_submit",), "This application is not ready to submit.")
     return await _delegate(application_id, services.get_apply_manager().approve_submit(application_id))
+
+
+@router.post("/{application_id}/focus")
+async def focus(application_id: int) -> Application:
+    """Bring this application's browser tab to the front, for the user to work in."""
+    _require_status(application_id, WAITING_STATUSES, "This application is not waiting for you.")
+    return await _delegate(application_id, services.get_apply_manager().focus(application_id))
 
 
 @router.post("/{application_id}/cancel")

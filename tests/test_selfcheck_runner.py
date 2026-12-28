@@ -220,6 +220,34 @@ async def test_source_shapes_over_http(monkeypatch, code, payload, status, words
     assert got[0] == status and words in got[1] and "secret page text" not in got[1]
 
 
+@pytest.mark.parametrize("ats, token, config, answer", [
+    ("workday", "acme.wd5.myworkdayjobs.com/careers", {"queries": ["one", "two"]},
+     {"total": 90, "jobPostings": [{"title": "T", "externalPath": f"/job/P/T_R-{i}"} for i in range(20)]}),
+    ("eightfold", "jobs.acme.example", {"domain": "acme.example"}, {"count": 90, "positions": [{"id": i, "name": "T"} for i in range(1, 11)]}),
+    ("oracle", "acme.fa.oraclecloud.com/CX_1", {}, {"items": [{"TotalJobsCount": 90, "requisitionList": [{"Id": i, "Title": "T"} for i in range(1, 26)]}]}),
+    ("amazon", "amazon", {}, {"hits": 900, "jobs": [{"id_icims": i, "title": "T"} for i in range(1, 101)]}),
+    ("smartrecruiters", "acme", {}, {"totalFound": 900, "content": [{"id": str(i), "name": "T"} for i in range(1, 101)]}),
+])
+async def test_big_systems_are_read_with_one_request(monkeypatch, ats, token, config, answer):
+    real, asked = httpx.AsyncClient, []
+    transport = httpx.MockTransport(lambda request: asked.append(request) or httpx.Response(200, json=answer))
+    monkeypatch.setattr(selfcheck.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+    company = Company(name="Acme", ats=ats, token=token, config=dict(config))
+    status, detail = await selfcheck._source_check(company, 5)(CTX)
+    assert status == "ok" and "from one page" in detail and len(asked) == 1
+    assert company.config == config  # the real search is not cut
+
+
+async def test_a_big_system_that_is_slow_is_a_warning(monkeypatch):
+    monkeypatch.setitem(ADAPTERS, "workday", FakeAdapter("hang"))
+    slow = Company(name="Acme", ats="workday", token="a.wd1.myworkdayjobs.com/x")
+    late = ("warn", "Acme: Timed out (the full search may still work).")
+    assert await selfcheck._source_check(slow, 1.1)(CTX) == late
+    check = selfcheck.Check("s", "S", 0.05, selfcheck._source_check(slow, 5), late=late)
+    result = await selfcheck._one(check, CTX)
+    assert (result.status, result.detail) == late
+
+
 async def test_source_missing_key():
     watch = selfcheck._Watch("lever")
     watch.status = 200

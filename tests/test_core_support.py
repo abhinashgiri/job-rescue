@@ -64,9 +64,9 @@ class StubManager:
             raise self.error
         self.calls.append(call)
 
-    async def start(self, job_id, track_id=None, mode=None) -> int:
+    async def start(self, job_id, track_id=None, mode=None, origin="user") -> int:
         self._record("start", job_id, track_id, mode)
-        return repo.create_application(job_id, track_id, mode or "review", True).id
+        return repo.create_application(job_id, track_id, mode or "review", True, origin=origin).id
 
     async def answer(self, application_id, answer, remember=False) -> None:
         self._record("answer", application_id, answer, remember)
@@ -83,6 +83,9 @@ class StubManager:
     async def cancel(self, application_id) -> None:
         self._record("cancel", application_id)
         repo.update_application(application_id, status="cancelled", pending=None)
+
+    async def focus(self, application_id) -> None:
+        self._record("focus", application_id)
 
     async def shutdown(self) -> None:
         self.stopped = True

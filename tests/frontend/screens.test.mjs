@@ -35,6 +35,7 @@ const db = {
   'GET /applications': [application],
   'GET /applications/9': application,
   'GET /notifications': { configured: [], saved: ['telegram_bot_token'], notify_new_matches: false },
+  'GET /email-access': { enabled: false, tested: false, saved: ['imap_host'], host: EVIL, port: 993, user_hint: '' },
   'GET /answers': [{ id: 1, question: EVIL, answer: 'Yes', scope: 'global', created_at: now }],
   'GET /accounts': [{ id: 3, host: 'jobs.example.com', email: 'asha.rao@example.com', created_at: now }],
   'POST /accounts/3/reveal': { password: 'example-only-password' },
@@ -393,6 +394,103 @@ test('settings: scoring model, token budget, and alerts that are write-only', { 
   calls.length = 0;
   await click('Remove');
   assert.deepEqual(body('PUT /notifications'), { ntfy_topic: '' });
+});
+
+// --- filters and companies --------------------------------------------------------------
+
+test('title filters: patterns are checked here, then saved one per line', { skip }, async () => {
+  const old = db['GET /filters'];
+  db['GET /filters'] = { ...old, allow_unlevelled: true, allow_staff: false, allow_junior: false, allow_managers: false, allow_other_disciplines: false, require_role_word: false, title_include_patterns: [], title_exclude_patterns: [] };
+  await go('#/setup'); await go('#/filters');
+  assert.match($('#filter-summary').textContent, /^Now: Keeps jobs in Bengaluru, or remote\. Leaves out: junior and intern, staff/);
+  assert.ok(text().includes('Example: \\bSDE[ -]?(2|II)\\b'));
+  labelled('Allow staff, principal and architect titles').click();
+  type(labelled('Skip titles that match'), '(java');
+  await wait();
+  assert.match(text(), /“\(java” is not a valid pattern/);
+  assert.equal(labelled('Skip titles that match').getAttribute('aria-invalid'), 'true');
+  calls.length = 0;
+  await click('Save filters');
+  assert.equal(calls.length, 0);
+  assert.match($('.toast.error').textContent, /not a valid pattern/);
+  $('.toast.error button').click();
+  type(labelled('Skip titles that match'), 'java{1,2}\n\n .net ');
+  await wait();
+  assert.match($('#filter-summary').textContent, /^With these changes: .*Skips titles with java\{1,2\} or \.net/);
+  assert.doesNotMatch($('#filter-summary').textContent, /staff and above/);
+  db['PUT /filters'] = db['GET /filters'];
+  await click('Save filters');
+  const sent = body('PUT /filters');
+  assert.deepEqual([sent.title_exclude_patterns, sent.title_include_patterns, sent.allow_staff, sent.allow_unlevelled], [['java{1,2}', '.net'], [], true, true]);
+  db['GET /filters'] = old;
+});
+
+test('companies: groups, filters, states, links to check by hand, and bulk switches', { skip }, async () => {
+  const old = db['GET /companies'];
+  const make = (id, patch) => ({ id, name: `Company ${id}`, ats: 'lever', token: `t${id}`, careers_url: '', config: { group: 'Big' }, enabled: true, source: 'seed', last_ok_at: now, last_error: '', last_job_count: 7, ...patch });
+  db['GET /companies'] = [
+    ...Array.from({ length: 40 }, (_, i) => make(100 + i, {})),
+    make(1, { name: 'Wanda', ats: 'workday', config: { group: 'Small' }, last_error: `down ${EVIL}` }),
+    make(2, { name: 'Lost', ats: 'auto', config: { group: 'Small' }, last_ok_at: '' }),
+    make(3, { name: 'Gone', ats: 'auto', config: { group: 'Small' }, last_ok_at: '', enabled: false, last_error: 'no public board found (tried Greenhouse)' }),
+    make(4, { name: 'Guess', ats: 'ashby', config: { group: 'Small', discovered: { confirmed: false } } }),
+    make(5, { name: 'Handy', ats: 'manual', careers_url: 'https://handy.example/careers', config: { group: 'Small', note: `note ${EVIL}` } }),
+    make(6, { name: 'Trap', ats: 'manual', careers_url: 'javascript:alert(1)' }),
+    make(7, { name: 'Practice', ats: 'demo', source: 'demo', config: {} }),
+  ];
+  await go('#/setup'); await go('#/filters');
+  const rows = () => [...dom.window.document.querySelectorAll('.companies tbody tr:not(.grouphead)')];
+  const row = (name) => rows().find((r) => r.querySelector('th').textContent.includes(name))?.textContent;
+  assert.match(text(), /comes from your own job watcher/);
+  assert.doesNotMatch(text(), /has not been checked/);
+  assert.equal(rows().length, 0, 'a long list starts closed');
+  assert.deepEqual([...dom.window.document.querySelectorAll('.grouphead .linkish')].map((b) => b.textContent.trim().replace(/^\S+\s+/, '')), ['Big (40)', 'Small (4)', 'Practice board (1)']);
+  const small = [...dom.window.document.querySelectorAll('.grouphead .linkish')][1];
+  assert.equal(small.getAttribute('aria-expanded'), 'false');
+  small.click();
+  await wait();
+  assert.equal(rows().length, 4);
+  assert.match(row('Wanda'), /Workday.*7Down <img/);
+  assert.match(row('Lost'), /Board not found yet \(still looking\)/);
+  assert.match(row('Gone'), /No public board found/);
+  assert.match(row('Guess'), /check once that it is this company’s/);
+
+  const hand = $('.byhand');
+  assert.match(hand.textContent, /Check by hand \(2\)/);
+  assert.equal(hand.querySelector('input'), null);
+  const links = [...hand.querySelectorAll('a')];
+  assert.deepEqual(links.map((a) => [a.textContent, a.href, a.target, a.rel]), [['Handy', 'https://handy.example/careers', '_blank', 'noopener noreferrer']]);
+  assert.ok(hand.textContent.includes(`note ${EVIL}`) && hand.textContent.includes('Trap'));
+  noInjection();
+
+  await change(labelled('System'), 'workday');
+  assert.equal(rows().length, 1);
+  assert.equal($('.byhand'), null);
+  await change(labelled('System'), '');
+  await change(labelled('Status'), 'hand');
+  assert.equal(rows().length, 0);
+  assert.ok($('.byhand'));
+  await change(labelled('Status'), 'notfound');
+  assert.deepEqual(rows().map((r) => r.querySelector('th').textContent.trim()), ['Lost', 'Gone']);
+  await change(labelled('Status'), '');
+  type(labelled('Find a company'), 'company 10');
+  await wait();
+  assert.equal(rows().length, 10);
+
+  db['POST /companies/enable'] = { changed: 10 };
+  calls.length = 0;
+  [...dom.window.document.querySelectorAll('.grouphead .btn')].find((b) => b.getAttribute('aria-label') === 'Switch off 10 in Big').click();
+  await wait();
+  assert.deepEqual(body('POST /companies/enable'), { ids: Array.from({ length: 10 }, (_, i) => 100 + i), enabled: false });
+
+  db['POST /companies'] = make(50, { name: 'Newco', ats: 'oracle' });
+  calls.length = 0;
+  type(labelled('Address of its job board'), 'https://newco.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1');
+  await wait();
+  await click('Add company');
+  assert.equal(body('POST /companies').url, 'https://newco.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1');
+  assert.match($('.added').textContent, /Newco is on your list\. System recognised: Oracle Recruiting/);
+  db['GET /companies'] = old;
 });
 
 // --- server mode: the same page, mounted again behind the login -------------------------

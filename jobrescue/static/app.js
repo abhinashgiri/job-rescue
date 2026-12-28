@@ -12,11 +12,14 @@ import { Tracks } from './js/screens/tracks.js';
 import { Filters } from './js/screens/filters.js';
 import { Jobs } from './js/screens/jobs.js';
 import { Applications } from './js/screens/applications.js';
+import { Inbox } from './js/screens/inbox.js';
+import { Autopilot } from './js/screens/autopilot.js';
 import { Answers, Accounts } from './js/screens/saved.js';
 import { Settings } from './js/screens/settings.js';
 
 const SCREENS = [
-  ['setup', 'Get started', Setup], ['jobs', 'Jobs', Jobs], ['applications', 'Applications', Applications],
+  ['setup', 'Get started', Setup], ['jobs', 'Jobs', Jobs], ['inbox', 'Needs you', Inbox], ['applications', 'Applications', Applications],
+  ['autopilot', 'Autopilot', Autopilot],
   ['profile', 'Profile', Profile], ['tracks', 'Roles and resumes', Tracks], ['filters', 'Filters and companies', Filters],
   ['answers', 'Answers', Answers], ['accounts', 'Accounts', Accounts], ['settings', 'Settings', Settings],
 ];
@@ -64,11 +67,12 @@ function Handoff({ list, route }) {
   if (app) {
     const mine = isYourTurn(app.status);
     const job = [app.job?.title, app.job?.company].filter(Boolean).join(' at ') || `application ${app.id}`;
-    const here = route.screen === 'applications' && String(app.id) === route.arg;
+    const here = (route.screen === 'applications' && String(app.id) === route.arg) || (mine && route.screen === 'inbox');
+    const target = yours.length > 1 ? '#/inbox' : `#/applications/${app.id}`;
     content = html`<div class=${`handoff ${mine ? 'you' : 'claude'}`}>
       <strong>${mine ? 'Your turn' : 'Claude’s turn'}</strong>
       <span>${statusInfo(app.status).label}: ${job}${yours.length > 1 ? `, and ${yours.length - 1} more` : ''}</span>
-      ${!here && html`<a href=${`#/applications/${app.id}`}>${mine ? 'Take over' : 'Watch'}</a>`}</div>`;
+      ${!here && html`<a href=${target}>${mine ? 'Take over' : 'Watch'}</a>`}</div>`;
   }
   return html`<div role="status">${content}</div>`;
 }
@@ -114,7 +118,7 @@ function Shell({ route, online, toasts, dismiss }) {
       ${app.serverMode && html`<span class="hosted" title="This copy of Job Rescue runs on a server and keeps your data there.">Hosted</span><${LogOut} />`}
     </header>
     <nav class="side" aria-label="Main">${SCREENS.map(([key, label]) => html`<a key=${key} href=${`#/${key}`} aria-current=${route.screen === key ? 'page' : null}>
-      <span>${label}</span>${key === 'applications' && waiting > 0 && html`<span class="badge">${waiting}<span class="sr"> waiting for you</span></span>`}</a>`)}</nav>
+      <span>${label}</span>${key === 'inbox' && waiting > 0 && html`<span class="badge">${waiting}<span class="sr"> waiting for you</span></span>`}</a>`)}</nav>
     <main id="main" tabindex="-1" ref=${main}>
       <${Handoff} list=${list} route=${route} />
       ${loadError ? html`<div class="offline" role="alert"><span>${loadError}</span><button type="button" class="btn small" onClick=${app.refresh}>Try again</button></div>`

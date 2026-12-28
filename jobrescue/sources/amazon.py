@@ -9,7 +9,7 @@ import httpx
 
 from ..matching import parse_pay
 from ..models import Company, JobPosting
-from .base import JobList, get_json, iso_utc, job_items, number, remote_from_text, text, with_country
+from .base import JobList, get_json, iso_utc, job_items, number, page_limit, remote_from_text, text, with_country
 from .html import html_to_text
 
 SITE = "https://www.amazon.jobs"
@@ -27,7 +27,7 @@ class AmazonAdapter:
         query = "".join(f"&category%5B%5D={c}" for c in CATEGORIES)
         jobs: dict[str, JobPosting] = {}
         truncated = False
-        for offset in range(0, MAX_JOBS, PAGE_SIZE):
+        for offset in range(0, page_limit(company, MAX_JOBS // PAGE_SIZE) * PAGE_SIZE, PAGE_SIZE):
             url = (f"{SITE}/en/search.json?normalized_country_code%5B%5D={quote(country)}{query}"
                    f"&result_limit={PAGE_SIZE}&offset={offset}&sort=recent")
             data = await get_json(http, url)

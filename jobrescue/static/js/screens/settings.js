@@ -2,6 +2,8 @@ import {
   html, useApp, useDraft, useLoad, useState, useUid, PageHead, Loaded, SaveBar, NumberField, SelectField, TextField, Check, ActionButton,
 } from '../ui.js';
 import { KeyPanel } from '../key.js';
+import { isUnattended } from '../format.js';
+import { EmailCodes } from './emailcodes.js';
 
 const MODELS = ['claude-opus-5-6', 'claude-fable-5-2', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
 const EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']];
@@ -16,13 +18,21 @@ function Form({ saved }) {
   const { api, setSettings, refresh } = useApp();
   const draft = useDraft('settings', saved);
   const model = useUid('model');
+  const [warned, setWarned] = useState(false);
   const s = draft.value;
   const put = (key) => (value) => draft.set({ [key]: value });
   async function save() {
     const sent = draft.current();
-    // notify_new_matches is saved by its own card below; an old copy here must not undo it.
-    const { api_key_set, credential_source, notify_new_matches, ...patch } = sent;
+    // These two are saved by their own cards below; an old copy here must not undo them.
+    // The same goes for what the Autopilot screen saves.
+    const { api_key_set, credential_source, notify_new_matches, email_codes_enabled, notify_needs_you, autopilot_enabled, autopilot_min_fit, autopilot_max_per_day,
+      max_parked, park_timeout_hours, ...patch } = sent;
     if (!patch.model.trim()) throw new Error('Enter a model name.');
+    if (saved.autopilot_enabled && isUnattended(sent) && !isUnattended(saved) && !warned) {
+      setWarned(true);
+      throw new Error(`Autopilot is on. With these settings it submits up to ${saved.autopilot_max_per_day} applications a day that you have not seen. Press Save settings again if you want that.`);
+    }
+    setWarned(false);
     const next = await api.saveSettings({ ...patch, model: patch.model.trim(), scoring_model: (patch.scoring_model || '').trim() });
     draft.clear(sent);
     setSettings(next);
@@ -34,7 +44,11 @@ function Form({ saved }) {
         hint="Holds back only the final submit, whatever you choose below. Earlier steps still reach the site: uploads, “Save and continue”, and an account if you agree to one." /></div>
       <${Mode} name="apply_mode" value="review" current=${s.apply_mode} onChange=${put('apply_mode')} title="Review">Claude stops before the final submit. You read every answer and a screenshot, then submit or stop. Recommended.<//>
       <${Mode} name="apply_mode" value="auto" current=${s.apply_mode} onChange=${put('apply_mode')} title="Auto">Claude submits without showing you the finished form. Mistakes go to the employer and can’t be taken back. It still stops for questions, consent boxes and CAPTCHAs.<//>
-      ${s.apply_mode === 'auto' && !s.dry_run && html`<p class="note bad" role="status">With these settings, pressing Apply sends a real application without a last check from you.</p>`}</fieldset>
+      ${s.apply_mode === 'auto' && !s.dry_run && html`<p class="note bad" role="status">With these settings, pressing Apply sends a real application without a last check from you.${saved.autopilot_enabled ? ' Autopilot is on, so it does that by itself too.' : ''}</p>`}</fieldset>
+    <fieldset class="group"><legend>Consent boxes you agreed to before</legend>
+      <p class="hint">Claude never ticks a consent or “I certify” box without your yes. This decides where a yes that you chose to remember counts.</p>
+      <${Mode} name="consent_reuse" value="site" current=${s.consent_reuse || 'site'} onChange=${put('consent_reuse')} title="Only on the site where you gave it">Every new employer’s site asks you again. Recommended.<//>
+      <${Mode} name="consent_reuse" value="same_wording" current=${s.consent_reuse || 'site'} onChange=${put('consent_reuse')} title="On any site that uses exactly the same words">Fewer stops, but the same words can point to a different document: “I agree to the privacy policy” means another policy at every employer, and you will not have read it. Each reuse is listed in that application’s summary.<//></fieldset>
     <fieldset class="group"><legend>Claude</legend><div class="grid">
       <div class="field"><label for=${model}>Model</label><input id=${model} list=${`${model}-l`} value=${s.model} spellcheck="false" onInput=${(e) => put('model')(e.target.value)} />
         <datalist id=${`${model}-l`}>${MODELS.map((m) => html`<option key=${m} value=${m}></option>`)}</datalist><p class="hint">Default: claude-opus-5-6</p></div>
@@ -43,7 +57,7 @@ function Form({ saved }) {
       <${TextField} label="Model for fit scores and reading resumes" list=${`${model}-l`} spellcheck="false" value=${s.scoring_model} placeholder="Same as the model above" onChange=${put('scoring_model')}
         hint="Leave empty to use the model above. A smaller one such as claude-haiku-5-5 costs much less but judges less carefully. It is your choice." />
       <${NumberField} label="Daily token budget for applications" value=${s.daily_token_budget} empty=${0} onChange=${put('daily_token_budget')}
-        hint="Empty means no limit. Once applications started today have used this many tokens, new ones are refused until tomorrow. Ones already running or queued still finish, so the total can go over. Fit scores do not count." /></div></fieldset>
+        hint="Empty means no limit. Once applications started today have used this many tokens, new ones are refused until tomorrow. Queued ones are not started then. One that is already running still finishes, so the total can go over. Fit scores do not count." /></div></fieldset>
     <fieldset class="group"><legend>Search</legend><div class="grid">
       <${Check} kind="switch" label="Score fit with Claude" checked=${s.score_with_claude} onChange=${put('score_with_claude')} hint="Compares each job that passes your filters with your resume. Uses API credit." />
       <${NumberField} label="Most jobs to score in one search" value=${s.max_scores_per_search} empty=${0} onChange=${put('max_scores_per_search')} />
@@ -99,5 +113,6 @@ export function Settings() {
     <${Loaded} from=${settingsLoad}>${() => html`<${Form} saved=${settings} />`}<//>
     <section class="group"><h2>Claude credentials</h2><${KeyPanel} /></section>
     <${Alerts} />
+    <${EmailCodes} />
     ${health && html`<p class="muted usage">Job Rescue ${health.version}. Your data is in ${health.data_dir}</p>`}</div>`;
 }

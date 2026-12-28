@@ -32,6 +32,20 @@ class Settings(BaseModel):
     # New applications are refused once today's have used this many tokens; 0 = no limit.
     daily_token_budget: int = Field(default=0, ge=0)
     notify_new_matches: bool = False  # push an alert when a search finds new matches
+    # Autopilot (autopilot.py): after each search, start applications for the best matches.
+    autopilot_enabled: bool = False
+    autopilot_min_fit: int = Field(default=75, ge=0, le=100)
+    autopilot_max_per_day: int = Field(default=5, ge=1, le=50)
+    # Applications that may wait for the user at once, each in its own browser tab.
+    max_parked: int = Field(default=6, ge=1, le=20)
+    park_timeout_hours: int = Field(default=48, ge=1, le=720)  # then a waiting one is ended
+    notify_needs_you: bool = False  # push an alert when applications start waiting for the user
+    # Where a remembered yes to a consent counts: only on the site it was given on, or on any
+    # site that uses exactly the same words.
+    consent_reuse: Literal["site", "same_wording"] = "site"
+    # Read a site's emailed code from the mailbox set up in Settings. Takes effect only with
+    # values that passed the test: ask apply.emailcodes.enabled(), not this field.
+    email_codes_enabled: bool = False
     # Read-only, filled by the API layer; never stored.
     api_key_set: bool = False
     credential_source: str = ""  # "saved" | "environment" | "profile" | ""
@@ -101,7 +115,9 @@ class Answer(BaseModel):
     id: Optional[int] = None
     question: str
     answer: str
-    scope: str = "global"  # "global" or a host name like "boards.greenhouse.io"
+    # "global", a host name like "boards.greenhouse.io" (consents), or "company:<name>" for
+    # questions about one employer (apply/answerscope.py).
+    scope: str = "global"
     created_at: str = ""
 
 
@@ -339,6 +355,8 @@ ApplicationStatus = Literal[
 ]
 
 ACTIVE_STATUSES = ("queued", "running", "needs_answer", "needs_action", "ready_to_submit", "submitting")
+WAITING_STATUSES = ("needs_answer", "needs_action", "ready_to_submit")  # it is the user's turn
+Origin = Literal["user", "autopilot", "batch"]  # who started an application
 
 
 # What happened after an application went out; "" = not submitted yet.
@@ -354,6 +372,8 @@ class PendingRequest(BaseModel):
     field_label: str = ""  # form label the question came from
     sensitive: bool = False  # consent / attestation / legal: UI shows it prominently
     screenshot: str = ""  # file name under /files/screenshots
+    # Where a remembered answer is saved (see Answer.scope); "" = it cannot be remembered.
+    remember_scope: str = "global"
 
 
 class FilledField(BaseModel):
@@ -387,6 +407,7 @@ class Application(BaseModel):
     status: ApplicationStatus = "queued"
     mode: ApplyMode = "review"
     dry_run: bool = True
+    origin: Origin = "user"
     started_at: str = ""
     updated_at: str = ""
     finished_at: str = ""

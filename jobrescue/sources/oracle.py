@@ -12,7 +12,8 @@ import httpx
 from ..matching import parse_pay
 from ..models import Company, JobPosting
 from .base import (
-    JobList, SourceError, dicts, get_json, host_part, iso_utc, job_items, join_places, number, remote_from_text, text,
+    JobList, SourceError, dicts, get_json, host_part, iso_utc, job_items, join_places, number, page_limit,
+    remote_from_text, text,
 )
 from .html import html_to_text
 
@@ -35,10 +36,11 @@ class OracleAdapter:
     async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]:
         host, site = _site(company)
         place = text(company.config.get("location", "India")).replace('"', "")
+        limit = page_limit(company, MAX_PER_QUERY // PAGE_SIZE) * PAGE_SIZE
         jobs: dict[str, JobPosting] = {}
         truncated = False
         for query in company.config.get("queries") or QUERIES:
-            for offset in range(0, MAX_PER_QUERY, PAGE_SIZE):
+            for offset in range(0, limit, PAGE_SIZE):
                 finder = (f"findReqs;siteNumber={site},facetsList=NONE,limit={PAGE_SIZE},offset={offset},"
                           f'keyword="{text(query).replace(chr(34), "")}",location="{place}"')
                 data = await get_json(http, (
@@ -55,7 +57,7 @@ class OracleAdapter:
                     break
             else:
                 total = number(found[0].get("TotalJobsCount")) if found else None
-                truncated = truncated or total is None or total > MAX_PER_QUERY
+                truncated = truncated or total is None or total > limit
         result = JobList(jobs.values())
         result.truncated = truncated
         return result

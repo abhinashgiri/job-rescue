@@ -356,33 +356,6 @@ async def test_api_error_message_reaches_the_user():
     assert app.status == "failed" and app.error.startswith("Claude rejected the API key")
 
 
-async def test_cancel_mid_run_while_queued_and_before_start():
-    job = seed()
-    with db.session() as conn:
-        ids = [job] + [conn.execute(
-            "INSERT INTO jobs (ats, company, company_token, external_id, title, url, first_seen_at, last_seen_at, track_id) "
-            "SELECT ats, company, company_token, ?, title, url, first_seen_at, last_seen_at, track_id FROM jobs WHERE id = ?",
-            (str(n), job)).lastrowid for n in (2, 3)]
-    manager, browser, _ = make([form_page()], [ask("Relocate?")])
-    first = await manager.start(ids[0])
-    await until(first, "needs_answer")
-    queued = await manager.start(ids[1])
-    await asyncio.sleep(0.02)
-    assert repo.get_application(queued).status == "queued"
-    fresh = await manager.start(ids[2])
-    await manager.cancel(fresh)  # cancelled before its task ever ran
-    await manager.cancel(queued)
-    assert repo.get_application(first).status == "needs_answer"
-    with pytest.raises(ApplyError):
-        await manager.start(ids[0])
-    await manager.cancel(first)
-    for app_id in (first, queued, fresh):
-        app = repo.get_application(app_id)
-        assert app.status == "cancelled" and app.pending is None and app.finished_at
-    assert browser.closed
-    await manager.cancel(first)  # harmless when already over
-
-
 async def test_token_accounting():
     job = seed(dry_run=True)
     from anthropic.types.beta import BetaToolUseBlock

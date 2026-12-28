@@ -1,9 +1,19 @@
 import {
-  html, useApp, useLoad, useDraft, useState, PageHead, Loaded, SaveBar, ActionButton, ConfirmButton, SafeLink,
-  TextField, NumberField, SelectField, ChipsField, Check,
+  html, useApp, useLoad, useDraft, PageHead, Loaded, SaveBar, TextField, TextArea, NumberField, ChipsField, Check,
 } from '../ui.js';
-import { formatMoney, formatAgo, systemName } from '../format.js';
-import { safeUrl } from '../url.js';
+import { formatMoney, filterSummary, patternProblem, cleanLines } from '../format.js';
+import { Companies } from './companies.js';
+
+const PATTERNS = ['title_include_patterns', 'title_exclude_patterns'];
+const firstProblem = (lines) => cleanLines(lines).map(patternProblem).find(Boolean) || '';
+
+/** One regular expression per line. Not chips: a pattern may hold a comma. */
+function PatternField({ label, hint, value, onChange }) {
+  const problem = firstProblem(value);
+  return html`<div class="wide"><${TextArea} rows=${2} label=${label} hint=${hint} spellcheck="false" aria-invalid=${problem ? 'true' : null}
+      value=${(value || []).join('\n')} onChange=${(text) => onChange(text ? text.split('\n') : [])} />
+    <p class="bad" role="status">${problem}</p></div>`;
+}
 
 function FilterForm({ saved, onSaved }) {
   const { api } = useApp();
@@ -12,7 +22,10 @@ function FilterForm({ saved, onSaved }) {
   const put = (key) => (value) => draft.set({ [key]: value });
   async function save() {
     const sent = draft.current();
-    const next = await api.saveFilters({ ...sent, pay_currency: (sent.pay_currency || 'INR').trim().toUpperCase() });
+    const problem = PATTERNS.map((key) => firstProblem(sent[key])).find(Boolean);
+    if (problem) throw new Error(problem);
+    const patterns = Object.fromEntries(PATTERNS.map((key) => [key, cleanLines(sent[key])]));
+    const next = await api.saveFilters({ ...sent, ...patterns, pay_currency: (sent.pay_currency || 'INR').trim().toUpperCase() });
     draft.clear(sent);
     onSaved(next);
   }
@@ -34,77 +47,25 @@ function FilterForm({ saved, onSaved }) {
       <${NumberField} label="Posted in the last (days)" value=${f.posted_within_days} empty=${0} onChange=${put('posted_within_days')} hint="Empty means any date." />
       <${NumberField} label="Lowest fit score to show" value=${f.min_fit_score} empty=${0} max="100" onChange=${put('min_fit_score')}
         hint="0 to 100. Empty shows all matches." /></div></fieldset>
+    <fieldset class="group"><legend>Titles</legend>
+      <p class="hint">Words that a role’s own title keywords contain are never held against a job: a role with the keyword “staff engineer” still gets staff jobs.</p><div class="grid">
+      <${Check} label="Allow titles with no level" checked=${f.allow_unlevelled !== false} onChange=${put('allow_unlevelled')} hint="For example “Software Engineer, Payments”, which could be any level." />
+      <${Check} label="Allow staff, principal and architect titles" checked=${f.allow_staff} onChange=${put('allow_staff')} />
+      <${Check} label="Allow junior and intern titles" checked=${f.allow_junior} onChange=${put('allow_junior')} hint="Also associate, graduate and level 1." />
+      <${Check} label="Allow manager titles" checked=${f.allow_managers} onChange=${put('allow_managers')} hint="Also director, head of and vice president." />
+      <${Check} label="Allow other kinds of work" checked=${f.allow_other_disciplines} onChange=${put('allow_other_disciplines')} hint="Frontend, mobile, QA, data, embedded, sales and similar." />
+      <${Check} label="Require a role word in the title" checked=${f.require_role_word} onChange=${put('require_role_word')}
+        hint="Keeps only titles that name backend, platform, infrastructure, SRE, DevOps, cloud or similar work. A plain “Senior Software Engineer” is then left out." />
+      <${PatternField} label="Always keep titles that match" value=${f.title_include_patterns} onChange=${put('title_include_patterns')}
+        hint="Regular expressions, one per line; upper and lower case are the same. A match skips every title rule here, but the job still needs a role. Example: \\bSDE[ -]?(2|II)\\b" />
+      <${PatternField} label="Skip titles that match" value=${f.title_exclude_patterns} onChange=${put('title_exclude_patterns')}
+        hint="Regular expressions, one per line. Example: \\b(java|\\.net)\\b" /></div></fieldset>
     <fieldset class="group"><legend>Companies</legend><div class="grid">
       <${ChipsField} label="Only these companies" value=${f.companies_include} onChange=${put('companies_include')} hint="Empty means any company on your list below." />
       <${ChipsField} label="Never these companies" value=${f.companies_exclude} onChange=${put('companies_exclude')} hint="For example, your current employer." /></div></fieldset>
+    <p class="note" id="filter-summary"><b>${draft.dirty ? 'With these changes: ' : 'Now: '}</b>${filterSummary(f)}</p>
     <${SaveBar} draft=${draft} label="Save filters" onSave=${save} />
   </form>`;
-}
-
-function AddCompany({ onAdded }) {
-  const { api } = useApp();
-  const [manual, setManual] = useState(false);
-  const [url, setUrl] = useState('');
-  const [name, setName] = useState('');
-  const [ats, setAts] = useState('greenhouse');
-  const [token, setToken] = useState('');
-  async function add() {
-    if (manual) {
-      if (!name.trim() || !token.trim()) throw new Error('Fill in the company name and its board name.');
-      await api.addCompany({ name: name.trim(), ats, token: token.trim() });
-    } else {
-      if (!safeUrl(url)) throw new Error('Paste a full web address that starts with https://');
-      await api.addCompany({ url: safeUrl(url) });
-    }
-    setUrl(''); setName(''); setToken('');
-    await onAdded();
-  }
-  return html`<form class="addbox" onSubmit=${(e) => e.preventDefault()} aria-label="Add company">
-    <div class="inline">${manual ? html`
-        <${TextField} label="Company name" value=${name} onChange=${setName} />
-        <${SelectField} label="Job board system" value=${ats} onChange=${setAts}
-          options=${['greenhouse', 'lever', 'ashby', 'smartrecruiters'].map((k) => [k, systemName(k)])} />
-        <${TextField} label="Board name" value=${token} onChange=${setToken} hint="The part of the board’s address that names the company." />`
-      : html`<${TextField} wide type="url" label="Careers page address" value=${url} placeholder="https://jobs.lever.co/company" onChange=${setUrl} />`}
-      <${ActionButton} type="submit" busyText="Checking…" done="Company added" onAct=${add}>Add company<//></div>
-    <button type="button" class="linkish" onClick=${() => setManual(!manual)}>${manual ? 'Paste an address instead' : 'Enter the details yourself'}</button>
-  </form>`;
-}
-
-function CompanyRow({ company, onChange }) {
-  const { api, toast } = useApp();
-  async function toggle(e) {
-    const wanted = e.target.checked;
-    try { await api.setCompanyEnabled(company.id, wanted); } catch (error) { toast(error.message, 'error'); }
-    onChange();
-  }
-  return html`<tr>
-    <th scope="row">${company.careers_url ? html`<${SafeLink} href=${company.careers_url}>${company.name}<//>` : company.name}</th>
-    <td>${systemName(company.ats)}</td>
-    <td><input type="checkbox" role="switch" checked=${company.enabled} aria-label=${`Search ${company.name}`} onChange=${toggle} /></td>
-    <td class="num">${company.last_ok_at ? company.last_job_count : ''}</td>
-    <td>${company.last_error ? html`<span class="bad">${company.last_error}</span>`
-      : company.last_ok_at ? `Read ${formatAgo(company.last_ok_at)}` : html`<span class="muted">Not searched yet</span>`}</td>
-    <td><${ConfirmButton} label=${`Remove ${company.name}`} confirm="Remove company" done="Company removed"
-      onAct=${async () => { await api.deleteCompany(company.id); await onChange(); }}>Remove<//></td></tr>`;
-}
-
-function Companies() {
-  const { api } = useApp();
-  const companies = useLoad(() => api.companies(), [], { topics: ['search'] });
-  const [find, setFind] = useState('');
-  return html`<section class="companies"><h2>Companies to search</h2>
-    <p class="muted">The starter list has not been checked: some boards may have moved. A board that no longer exists switches itself off, and the reason shows here.</p>
-    <${AddCompany} onAdded=${companies.reload} />
-    <${Loaded} from=${companies}>${(list) => {
-      const shown = list.filter((c) => c.name.toLowerCase().includes(find.trim().toLowerCase()));
-      return html`<div class="tablehead"><${TextField} label="Find a company" type="search" value=${find} onChange=${setFind} />
-          <p>${list.filter((c) => c.enabled).length} of ${list.length} switched on</p></div>
-        <div class="tablewrap" tabindex="0" role="region" aria-label="Companies"><table>
-          <thead><tr><th scope="col">Company</th><th scope="col">System</th><th scope="col">Search</th><th scope="col" class="num">Open jobs</th><th scope="col">Last result</th><th><span class="sr">Remove</span></th></tr></thead>
-          <tbody>${shown.map((c) => html`<${CompanyRow} key=${c.id} company=${c} onChange=${companies.reload} />`)}</tbody></table></div>
-        ${!shown.length && html`<p class="muted">${list.length ? 'No company has that name.' : 'No companies yet. Paste a careers page address above.'}</p>`}`;
-    }}<//></section>`;
 }
 
 export function Filters() {

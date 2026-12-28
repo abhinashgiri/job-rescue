@@ -4,7 +4,7 @@ import {
 } from '../ui.js';
 import { StatusChip } from './jobs.js';
 import { formatDate, formatAgo, formatNumber, isActive, outcomeText, sourceLabel, applyModeInfo, asText, browserWords, VIEW_OFF_TEXT,
-  STAGES, formatDay, followUpDue, filterApplications, queuePositions, isByHand, tokenCount, formatCost, recentCost } from '../format.js';
+  STAGES, formatDay, followUpDue, filterApplications, queuePositions, isByHand, tokenCount, formatCost, recentCost, originLabel } from '../format.js';
 import { screenshotUrl } from '../url.js';
 import { concernsApplication } from '../state.js';
 
@@ -22,9 +22,29 @@ function FilledTable({ fields }) {
       <th scope="row">${f.label}</th><td class="pre">${f.value}</td><td>${sourceLabel(f.source)}</td></tr>`)}</tbody></table></div>`;
 }
 
-function AnswerCard({ app, pending, act }) {
+/** Raises this application's browser tab when there is something to do or see in it. */
+export function useShowTab(id, pending) {
+  const { api } = useApp();
+  const key = pending && pending.kind !== 'answer' ? `${id}:${pending.kind}:${pending.prompt}` : '';
+  useEffect(() => { if (key) api.focusApplication(id).catch(() => {}); }, [key]); // the step can be done without it
+}
+
+function rememberHint(pending, settings) {
+  if (pending.sensitive) {
+    return settings?.consent_reuse === 'same_wording'
+      ? 'Claude will not ask you this again, here or on any site that uses exactly these words. You can delete it under Answers.'
+      : 'Claude will not ask you this again on this site. You can delete it under Answers.';
+  }
+  return String(pending.remember_scope || '').startsWith('company:')
+    ? 'Used only for applications to this employer, because the answer can be different for another one. You can change it under Answers.'
+    : 'Claude uses it the next time a form asks. You can change it under Answers.';
+}
+
+export function AnswerCard({ app, pending, act }) {
   const [text, setText] = useState('');
-  const [remember, setRemember] = useState(false);
+  const { settings } = useApp();
+  const canRemember = pending.remember_scope !== '';
+  const [remember, setRemember] = useState(canRemember && !pending.sensitive);
   const group = useUid('q');
   return html`
     <h2 id="turn">${pending.sensitive ? 'Only you can agree to this' : 'Claude has a question'}</h2>
@@ -36,13 +56,12 @@ function AnswerCard({ app, pending, act }) {
     ${pending.options.length > 0 && html`<div class="options" role="group" aria-labelledby=${group}>
       ${pending.options.map((o, i) => html`<button type="button" key=${i} class="btn option" aria-pressed=${text === o ? 'true' : 'false'} onClick=${() => setText(o)}>${o}</button>`)}</div>`}
     <${TextArea} rows=${2} label=${pending.options.length ? 'Or write your own answer' : 'Your answer'} value=${text} onChange=${setText} />
-    <${Check} label="Remember this answer" checked=${remember} onChange=${setRemember}
-      hint=${pending.sensitive ? 'Claude will not ask you this again. You can delete it under Answers.' : 'Claude uses it the next time a form asks. You can change it under Answers.'} />
+    ${canRemember && html`<${Check} label="Remember this answer" checked=${remember} onChange=${setRemember} hint=${rememberHint(pending, settings)} />`}
     <div class="row"><${ActionButton} kind="primary" busyText="Sending…" disabled=${!text.trim()}
       onAct=${async () => { await act((api) => api.answerApplication(app.id, text.trim(), remember)); setText(''); }}>Send answer<//></div>`;
 }
 
-function ActionNeeded({ app, pending, act }) {
+export function ActionNeeded({ app, pending, act }) {
   const { serverMode, browserView } = useApp();
   const words = browserWords({ serverMode, browserView });
   return html`<h2 id="turn">${words.action}</h2>
@@ -54,7 +73,7 @@ function ActionNeeded({ app, pending, act }) {
     <div class="row"><${ActionButton} kind="primary" busyText="Continuing…" onAct=${() => act((api) => api.resumeApplication(app.id))}>${words.proceed}<//></div>`;
 }
 
-function SubmitCard({ app, pending, act }) {
+export function SubmitCard({ app, pending, act }) {
   const words = browserWords(useApp());
   const written = app.filled.filter((f) => f.source === 'generated').length;
   return html`<h2 id="turn">Read this before it goes out</h2>
@@ -71,7 +90,7 @@ function SubmitCard({ app, pending, act }) {
  * The agent's own browser, live. Drawn from fixed values and a stable key: a remount
  * would drop the connection. A second viewer replaces the first.
  */
-function BrowserView({ queued }) {
+export function BrowserView({ queued }) {
   const { browserView, health } = useApp();
   if (!health) return null;
   if (!browserView) return html`<p class="note viewoff">${VIEW_OFF_TEXT}</p>`;
@@ -125,6 +144,7 @@ function Detail({ id }) {
   const app = load.data;
   const status = app?.status;
   useEffect(() => { if (status) setLive(isActive(status)); }, [status]);
+  useShowTab(id, app?.pending);
   const card = useRef(null);
   const pendingKey = app?.pending ? `${app.status}:${app.pending.kind}:${app.pending.prompt}` : '';
   useEffect(() => { if (pendingKey) card.current?.scrollIntoView?.({ block: 'nearest' }); }, [pendingKey]);
@@ -148,6 +168,7 @@ function Detail({ id }) {
           ${a.job?.company}${a.job?.location ? `, ${a.job.location}` : ''}<//>
         <div class="appstate"><span role="status"><${StatusChip} status=${a.status} /></span>
           <span>${isByHand(a) ? 'Recorded by hand' : html`<strong>${mode.title}</strong>: ${mode.text}`}</span>
+          ${originLabel(a) && html`<span>${originLabel(a)}</span>`}
           <a href=${`#/jobs/${a.job_id}?view=all`}>Job details</a>
           ${a.job?.url && html`<${SafeLink} href=${a.job.url}>Open the posting<//>`}</div>
         ${waiting && html`<section ref=${card} class=${`turn ${a.pending.sensitive ? 'sensitive' : ''}`} aria-labelledby="turn">
@@ -203,7 +224,8 @@ function Row({ app: a, place }) {
   const due = followUpDue(a);
   return html`<tr><th scope="row"><a href=${`#/applications/${a.id}`}>${a.job?.title || `Application ${a.id}`}</a><span class="sub">${a.job?.company}</span></th>
     <td><${StatusChip} status=${a.status} />${place && html`<span class="sub queueplace">${place === 1 ? 'Next in the queue' : `Number ${place} in the queue`}</span>`}
-      ${a.dry_run && html`<span class="sub">Dry run</span>`}${isByHand(a) && html`<span class="sub">Recorded by hand</span>`}</td>
+      ${a.dry_run && html`<span class="sub">Dry run</span>`}${isByHand(a) && html`<span class="sub">Recorded by hand</span>`}
+      ${a.origin === 'autopilot' && html`<span class="sub">Autopilot</span>`}</td>
     <td>${a.status === 'submitted' && html`<${StagePicker} app=${a} />`}${a.next_step && html`<span class="sub">${a.next_step}</span>`}
       ${a.follow_up_on && html`<span class=${`sub ${due ? 'due' : ''}`}>${due ? 'Follow-up due' : 'Follow up'} ${formatDay(a.follow_up_on)}</span>`}</td>
     <td title=${formatDate(a.started_at)}>${formatAgo(a.started_at)}</td>
@@ -225,7 +247,7 @@ export function Applications({ route }) {
   if (route.arg === 'practice') return html`<${Practice} />`;
   if (/^\d+$/.test(route.arg)) return html`<${Detail} key=${route.arg} id=${route.arg} />`;
   const actions = html`<a href="/api/applications/export.csv" download>Download as CSV</a> <a href="#/applications/practice">What the practice board received</a>`;
-  return html`<div class="page"><${PageHead} title="Applications" actions=${actions}>Claude works on one application at a time. Others wait their turn.<//>
+  return html`<div class="page"><${PageHead} title="Applications" actions=${actions}>Claude works on one application at a time. While one waits for you, the next one starts.<//>
     <${Loaded} from=${applications}>${(list) => {
       if (!list.length) return html`<${Empty} title="No applications yet"><p>Open a job and press Apply. You can watch each step here.</p><a class="btn" href="#/jobs">Go to jobs</a><//>`;
       const places = queuePositions(list);

@@ -231,6 +231,8 @@ class RuleModel:
         self._filled = 0
         self._submits = 0  # times the app pressed the final button
         self._requests = 0  # times the user was sent to the browser
+        self._mail_tries = 0
+        self._mail_refused = False  # the app cannot read the emailed code, so the user has to
         self._asked_check: set[str] = set()  # human checks the user was already sent to
         self._account: Optional[bool] = None  # whether this site already has an account of ours
         self._sign_in_failed = False
@@ -299,11 +301,14 @@ class RuleModel:
             self._submits += 1
         if name == "type_text":
             self._typed.add(args["ref"])
-        elif name in ("fill", "select_option", "set_checked", "upload_file", "fill_secret"):
+        elif name in ("fill", "select_option", "set_checked", "upload_file", "fill_secret", "fill_email_code"):
             self._filled += 1
             self._done.add(args["ref"])
 
     def _refused(self, name: str, args: dict[str, Any], text: str) -> None:
+        if name == "fill_email_code":
+            self._mail_refused = True
+            return
         self._trouble = text.splitlines()[0]
         ref = args.get("ref", "")
         item = self.page.items.get(ref)
@@ -377,6 +382,9 @@ class RuleModel:
         code = next((i for i in fields if i.kind in _TEXT_KINDS and _CODE.search(_key(i.label))), None)
         if code is None or (code.value and not code.invalid):
             return None
+        if not self._mail_refused and self._mail_tries < MAX_TRIES:
+            self._mail_tries += 1
+            return ("fill_email_code", {"ref": code.ref})
         if self._requests >= MAX_ACTION_REQUESTS:
             return self._stuck("the emailed code was not entered")
         self._requests += 1

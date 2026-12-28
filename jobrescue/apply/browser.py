@@ -35,6 +35,9 @@ class BrowserClosed(BrowserError):
     """The window or the browser is gone: the run cannot continue."""
 
 
+CLOSED = "The browser was closed, or this application's tab in it."
+
+
 class BrowserSession(Protocol):
     async def start(self) -> None: ...
     async def goto(self, url: str) -> None: ...
@@ -50,7 +53,7 @@ class BrowserSession(Protocol):
     async def go_back(self) -> None: ...
     async def wait(self, seconds: float) -> None: ...
     async def screenshot(self, path: Path) -> None: ...
-    async def bring_to_front(self) -> None: ...
+    async def bring_to_front(self, *, for_user: bool = False) -> None: ...
     def current_url(self) -> str: ...
     def take_dialogs(self) -> list[str]: ...
     async def close(self) -> None: ...
@@ -107,33 +110,82 @@ def _server_launch_options() -> dict[str, Any]:
     return options
 
 
-class PlaywrightSession:
-    def __init__(self, *, quiet_ms: int = 350, settle_cap_ms: int = 2_500) -> None:
-        self._quiet_ms = quiet_ms
-        self._settle_cap_ms = settle_cap_ms
+class SharedBrowser:
+    """The one Chromium window and its profile, shared by the applications that are open.
+
+    It starts with the first session and closes when the last one is closed. Each session
+    has a tab of its own. `front` is the tab shown to a person who has something to do in it;
+    no other session may cover it until its own agent goes on.
+    """
+
+    def __init__(self) -> None:
         self._pw: Any = None
         self._context: Any = None
-        self._page: Any = None
-        self._watched: list[Any] = []
-        self._opened: list[Any] = []  # tabs opened by the page since the last action
-        self._dialogs: list[str] = []
-        self._next_ref = 1
-        self._frame_ids: list[Any] = []  # frames in the order first seen; index = ref prefix
-        self._ref_frames: dict[str, Any] = {}  # prefixed ref -> frame
+        self._sessions: list["PlaywrightSession"] = []
+        self._lock = asyncio.Lock()  # a start must not meet the close of the last session
+        self.front: Optional["PlaywrightSession"] = None
 
-    # --- lifecycle -----------------------------------------------------------
+    def session(self) -> "PlaywrightSession":
+        return PlaywrightSession(shared=self)
 
-    async def start(self) -> None:
+    async def _chromium(self) -> Any:
         try:
             from playwright.async_api import async_playwright
         except ImportError as exc:
             raise BrowserError("Playwright is not installed. Run `pip install -r requirements.txt`.") from exc
         self._pw = await async_playwright().start()
-        await self._launch(self._pw.chromium)
+        return self._pw.chromium
 
-    async def _launch(self, chromium: Any) -> None:
+    async def join(self, session: "PlaywrightSession") -> None:
+        """Give this session a tab, starting the browser if it is not running."""
+        async with self._lock:
+            page = None
+            if self._context is not None:
+                try:
+                    page = await self._context.new_page()
+                except Exception as exc:
+                    if self._in_use():  # closing the browser would end the others
+                        raise BrowserError(f"A new tab could not be opened: {_first_line(exc)}") from None
+            if page is None:  # not started yet, or the user closed the window
+                await self._stop()
+                try:
+                    page = await self._launch(await self._chromium())
+                except BaseException:
+                    await self._stop()
+                    raise
+            self._sessions.append(session)
+            session.adopt(page)
+        await self.keep_front(session)
+
+    def _in_use(self) -> bool:
+        return any(session.is_open() for session in self._sessions)
+
+    async def leave(self, session: "PlaywrightSession", tabs: list[Any]) -> None:
+        async with self._lock:
+            if self.front is session:
+                self.front = None
+            if session not in self._sessions:
+                return
+            self._sessions.remove(session)
+            if not self._in_use():
+                await self._stop()
+                return
+            for tab in tabs:
+                try:
+                    if not tab.is_closed():
+                        await asyncio.wait_for(tab.close(), 10)  # a stuck tab must not hold up the others
+                except Exception:
+                    pass  # already gone
+
+    async def keep_front(self, session: "PlaywrightSession") -> None:
+        """A new tab opens on top. Put back the one a person is working in, if there is one."""
+        front = self.front
+        if front is not None and front is not session and front.is_open():
+            await front.raise_tab()
+
+    async def _launch(self, chromium: Any) -> Any:
         try:
-            self._context = await chromium.launch_persistent_context(
+            context = await chromium.launch_persistent_context(
                 user_data_dir=config.browser_profile_dir(),
                 headless=False,
                 accept_downloads=False,
@@ -150,18 +202,18 @@ class PlaywrightSession:
             if "XServer" in text or "X server" in text or "DISPLAY" in text:
                 raise BrowserError("Job Rescue needs a desktop screen to show the browser.") from None
             raise BrowserError(f"The browser could not start: {_first_line(exc)}") from None
-        self._context.set_default_timeout(ACTION_TIMEOUT_MS)
-        pages = list(self._context.pages)
-        for page in pages:
-            self._watch(page)
-        self._context.on("page", self._on_page)
-        self._page = pages[0] if pages else await self._context.new_page()
-        self._watch(self._page)
-        self._opened.clear()
+        self._context = context
+        context.set_default_timeout(ACTION_TIMEOUT_MS)
+        context.on("close", lambda _context: self._gone(context))
+        return context.pages[0] if context.pages else await context.new_page()
 
-    async def close(self) -> None:
+    def _gone(self, context: Any) -> None:
+        if self._context is context:
+            self._context = None
+
+    async def _stop(self) -> None:
         context, pw = self._context, self._pw
-        self._context = self._pw = self._page = None
+        self._context = self._pw = None
         for stop in (context.close if context else None, pw.stop if pw else None):
             if stop is not None:
                 try:
@@ -169,15 +221,48 @@ class PlaywrightSession:
                 except Exception:
                     pass  # already gone, e.g. the user closed the window
 
-    def _on_page(self, page: Any) -> None:
+
+class PlaywrightSession:
+    """One application's tab, and the tabs its pages open. Never touches any other tab."""
+
+    def __init__(self, *, shared: Optional[SharedBrowser] = None, quiet_ms: int = 350, settle_cap_ms: int = 2_500) -> None:
+        self._shared = shared or SharedBrowser()  # on its own, it has the browser to itself
+        self._quiet_ms = quiet_ms
+        self._settle_cap_ms = settle_cap_ms
+        self._page: Any = None
+        self._tabs: list[Any] = []  # this session's own, oldest first
+        self._opened: list[Any] = []  # tabs opened by the page since the last action
+        self._dialogs: list[str] = []
+        self._next_ref = 1
+        self._frame_ids: list[Any] = []  # frames in the order first seen; index = ref prefix
+        self._ref_frames: dict[str, Any] = {}  # prefixed ref -> frame
+
+    # --- lifecycle -----------------------------------------------------------
+
+    async def start(self) -> None:
+        await self._shared.join(self)
+
+    def adopt(self, page: Any) -> None:
+        self._page = page
         self._watch(page)
-        self._opened.append(page)
+
+    async def close(self) -> None:
+        self._page = None
+        await self._shared.leave(self, self._tabs)
+
+    def is_open(self) -> bool:
+        return self._page is not None and any(not p.is_closed() for p in self._tabs)
 
     def _watch(self, page: Any) -> None:
-        if any(p is page for p in self._watched):
-            return
-        self._watched.append(page)
+        self._tabs.append(page)
         page.on("dialog", self._on_dialog)
+        page.on("popup", self._on_popup)
+
+    def _on_popup(self, page: Any) -> None:
+        # Unlike the context's "page" event this leaves out tabs that the user opened and
+        # tabs of other applications.
+        self._watch(page)
+        self._opened.append(page)
 
     async def _on_dialog(self, dialog: Any) -> None:
         self._dialogs.append(f"{dialog.type}: {' '.join(str(dialog.message).split())[:300]}")
@@ -193,12 +278,12 @@ class PlaywrightSession:
     # --- helpers -------------------------------------------------------------
 
     def _current(self) -> Any:
-        if self._context is None or self._page is None:
-            raise BrowserClosed("The browser was closed.")
+        if self._page is None:
+            raise BrowserClosed(CLOSED)
         if self._page.is_closed():
-            alive = [p for p in self._context.pages if not p.is_closed()]
+            alive = [p for p in self._tabs if not p.is_closed()]
             if not alive:
-                raise BrowserClosed("The browser was closed.")
+                raise BrowserClosed(CLOSED)
             self._page = alive[-1]
         return self._page
 
@@ -208,9 +293,8 @@ class PlaywrightSession:
             raise exc
         text = str(exc)
         if "has been closed" in text or "Target closed" in text or "Browser closed" in text:
-            alive = self._context is not None and any(not p.is_closed() for p in self._context.pages)
-            if not alive:
-                raise BrowserClosed("The browser was closed.") from None
+            if not self.is_open():
+                raise BrowserClosed(CLOSED) from None
         if "intercepts pointer events" in text:
             raise BrowserError(
                 f"{what}: another element covers it, probably a banner, a menu or a pop-up. Close that first."
@@ -243,7 +327,8 @@ class PlaywrightSession:
     async def _settle(self) -> None:
         """Wait for the page to load and go quiet. Never raises for a slow page."""
         await asyncio.sleep(0.15)  # a click needs a moment to start a navigation
-        self._follow_new_tab()
+        if self._follow_new_tab():
+            await self._shared.keep_front(self)
         for _ in range(3):
             page = self._current()
             try:
@@ -262,6 +347,7 @@ class PlaywrightSession:
                 continue
             if not self._follow_new_tab():
                 return
+            await self._shared.keep_front(self)
 
     def _follow_new_tab(self) -> bool:
         fresh = [p for p in self._opened if not p.is_closed()]
@@ -285,7 +371,7 @@ class PlaywrightSession:
 
     async def go_back(self) -> None:
         page = self._current()
-        others = [p for p in self._context.pages if p is not page and not p.is_closed()]
+        others = [p for p in self._tabs if p is not page and not p.is_closed()]
         try:
             before = page.url
             await page.go_back(wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
@@ -298,6 +384,8 @@ class PlaywrightSession:
 
     async def snapshot(self) -> PageSnapshot:
         page = self._current()
+        if self._shared.front is self:
+            self._shared.front = None  # the agent goes on here, so the person is done
         raw = None
         for attempt in range(3):
             try:
@@ -470,13 +558,22 @@ class PlaywrightSession:
         except Exception as exc:
             self._raise(exc, "Could not take a screenshot")
 
-    async def bring_to_front(self) -> None:
-        """Show the agent's own tab, and stay on it whatever else was opened meanwhile."""
+    async def bring_to_front(self, *, for_user: bool = False) -> None:
+        """Show the agent's own tab, and stay on it whatever else was opened meanwhile.
+
+        `for_user`: the user asked to see this application. Otherwise another tab that a
+        person is working in stays on top."""
         self._opened.clear()
+        self._current()  # raises when the tab is gone
+        front = self._shared.front
+        if not for_user and front is not None and front is not self and front.is_open():
+            return
+        self._shared.front = self
+        await self.raise_tab()
+
+    async def raise_tab(self) -> None:
         try:
             await self._current().bring_to_front()
-        except BrowserClosed:
-            raise
         except Exception:
             pass
 

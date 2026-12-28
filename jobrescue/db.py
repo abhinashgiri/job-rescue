@@ -145,6 +145,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("applications", "model", "TEXT NOT NULL DEFAULT ''"),
     ("companies", "config", "TEXT NOT NULL DEFAULT '{}'"),  # JSON object, see models.Company
     ("jobs", "notified_at", "TEXT NOT NULL DEFAULT ''"),  # set once the job needs no push alert any more
+    ("applications", "origin", "TEXT NOT NULL DEFAULT 'user'"),  # user | autopilot | batch
 ]
 
 

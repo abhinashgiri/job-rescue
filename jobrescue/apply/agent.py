@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol
 
-from .. import llm, repo
+from .. import config, llm, repo
 from ..models import Application, Job, Profile, Track
 from . import runlog
 from .browser import BrowserError, BrowserSession
-from .prompts import first_message, relevant_answers, system_blocks
+from .prompts import first_message, relevant_answers, sign_in_note, system_blocks
 from .sites import host_of
 from .tools import TOOLS, RunEnded, ToolExecutor, UserChannel, is_known_tool
 
@@ -39,6 +39,10 @@ class AnthropicModelClient:
         self._client: Any = None
         self._model = llm.model()
         self._effort = llm.effort()
+
+    @property
+    def model_name(self) -> str:
+        return self._model
 
     async def create(
         self, *, system: list[dict[str, Any]], tools: list[dict[str, Any]], messages: list[dict[str, Any]]
@@ -128,13 +132,16 @@ class ApplyAgent:
     async def _loop(self) -> None:
         page = await self.executor.open_job()
         hosts = {host_of(u) for u in (self.job.url, self.job.apply_url) if u} | {self.executor.site_host()}
+        any_site = config.get_settings().consent_reuse == "same_wording"
         text = first_message(
             application=self.application,
             job=self.job,
             track=self.track,
             profile=self.profile,
-            answers=relevant_answers(repo.list_answers(), hosts),
+            answers=relevant_answers(repo.list_answers(), hosts, self.job.company, any_site=any_site),
+            any_site=any_site,
             page=page,
+            sign_in=sign_in_note(self.executor.site_host()),
         )
         # Append-only from here on: earlier messages carry thinking blocks that must go back unchanged.
         self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})

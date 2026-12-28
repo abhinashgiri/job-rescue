@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from .. import config, db, repo, services, tracker
-from ..models import ACTIVE_STATUSES, Application, ApplyMode, Job, Track, UserState
+from ..models import ACTIVE_STATUSES, Application, ApplyMode, Job, Origin, Track, UserState
 from .deps import refusal, require_application, require_job
 
 router = APIRouter(prefix="/jobs")
@@ -165,7 +165,7 @@ async def apply_batch(body: BatchIn) -> BatchResult:
     result = BatchResult(queued=[], skipped=[])
     for job_id in job_ids:
         try:
-            result.queued.append(await _start(job_id, ApplyIn(mode=body.mode), batch=True))
+            result.queued.append(await start_application(job_id, ApplyIn(mode=body.mode), origin="batch"))
         except HTTPException as exc:
             result.skipped.append(Skipped(job_id=job_id, reason=str(exc.detail)))
     return result
@@ -173,7 +173,7 @@ async def apply_batch(body: BatchIn) -> BatchResult:
 
 @router.post("/{job_id}/apply")
 async def apply(job_id: int, body: Optional[ApplyIn] = None) -> Application:
-    return require_application(await _start(job_id, body or ApplyIn()))
+    return require_application(await start_application(job_id, body or ApplyIn()))
 
 
 def _require_able_to_apply() -> None:
@@ -183,20 +183,20 @@ def _require_able_to_apply() -> None:
         raise HTTPException(409, refused)
 
 
-async def _start(job_id: int, body: ApplyIn, *, batch: bool = False) -> int:
-    """Queue one application. In a batch, the same title at the same company also counts as a
-    duplicate while the other one is still queued or running."""
+async def start_application(job_id: int, body: ApplyIn, *, origin: Origin = "user") -> int:
+    """Queue one application. In a batch and on autopilot, the same title at the same company
+    also counts as a duplicate while the other one is still queued or running."""
     job = require_job(job_id)
     if job_id in _starting or _has_active_application(job_id):
         raise HTTPException(409, "An application for this job is already in progress.")
-    if not body.again and (found := tracker.find_duplicate(job, include_active=batch)):
+    if not body.again and (found := tracker.find_duplicate(job, include_active=origin != "user")):
         raise HTTPException(409, tracker.duplicate_message(job, found))
     track = _resume_track(body.track_id if body.track_id is not None else job.track_id)
     _require_able_to_apply()
     manager = services.get_apply_manager()
     _starting.add(job_id)
     try:
-        return await manager.start(job_id, track_id=track.id, mode=body.mode)
+        return await manager.start(job_id, track_id=track.id, mode=body.mode, origin=origin)
     except (ValueError, LookupError) as exc:
         raise refusal(exc, 422, "Could not start this application.") from exc
     finally:

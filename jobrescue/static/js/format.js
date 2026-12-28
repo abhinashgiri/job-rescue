@@ -1,10 +1,13 @@
 // Pure display helpers. They return plain strings; screens render them as text.
 
-const SYSTEMS = {
-  greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby',
-  smartrecruiters: 'SmartRecruiters', demo: 'Practice board', other: 'Other',
+// The same names as sources/__init__.py; tests/test_core_setup.py compares them.
+export const SYSTEMS = {
+  greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', smartrecruiters: 'SmartRecruiters', workable: 'Workable',
+  recruitee: 'Recruitee', workday: 'Workday', eightfold: 'Eightfold', oracle: 'Oracle Recruiting', amazon: 'Amazon jobs',
+  atlassian: 'Atlassian careers', gem: 'Gem',
 };
-export const systemName = (ats) => SYSTEMS[ats] || String(ats || '');
+const NOT_SYSTEMS = { demo: 'Practice board', other: 'Other', auto: 'Not known yet', manual: 'Check by hand' };
+export const systemName = (ats) => SYSTEMS[ats] || NOT_SYSTEMS[ats] || String(ats || '');
 
 export function formatNumber(value, locale) {
   const n = Number(value);
@@ -91,7 +94,7 @@ export function outcomeText(app) {
         ? 'The form was filled, and the final submit was not pressed because dry run was on. The site may still have what was entered on earlier steps. To send real applications, turn dry run off in Settings, then apply again.'
         : 'The form was filled but not submitted.';
     case 'failed': return 'The application stopped before it was submitted.';
-    case 'cancelled': return 'You cancelled this application. It was not submitted.';
+    case 'cancelled': return app.error ? 'This application was cancelled.' : 'This application was cancelled. It was not submitted.';
     default: return '';
   }
 }
@@ -106,6 +109,32 @@ export function applyModeInfo(settings) {
   }
   return { key: 'review', title: 'Review', text: 'stops before the final submit for your OK' };
 }
+
+/** Sends real applications that nobody looked at first. */
+export const isUnattended = (settings) => applyModeInfo(settings).key === 'auto';
+
+export function everyText(minutes) {
+  if (minutes % 60) return `Every ${minutes} minutes`;
+  return minutes === 60 ? 'Every hour' : `Every ${minutes / 60} hours`;
+}
+
+/** Exactly what autopilot does with these settings. */
+export function autopilotText(settings) {
+  const max = settings.autopilot_max_per_day;
+  const each = {
+    dry: 'Dry run is on, so this is a rehearsal: Claude fills in the forms and never presses the final submit. Earlier steps, such as uploads, still reach the site.',
+    review: 'Each stops for your OK before the final submit.',
+    auto: 'Each is submitted without showing it to you first. It still stops for questions, consent boxes and human checks.',
+  }[applyModeInfo(settings).key];
+  return `${everyText(settings.search_interval_minutes || 180)}: search, score, and start up to ${max === 1 ? '1 application' : `${max} applications`} a day for roles scoring ${settings.autopilot_min_fit} or more. ${each}`;
+}
+
+export const AUTOPILOT_STATES = {
+  off: 'Off', idle: 'On, waiting for the next search', searching: 'Searching for jobs', applying: 'Filling in applications',
+  waiting_for_you: 'Waiting for you', blocked: 'Blocked',
+};
+const ORIGINS = { autopilot: 'Started by autopilot', batch: 'Started with others' };
+export const originLabel = (app) => ORIGINS[app.origin] || '';
 
 /** Which Claude credential the app is using. */
 const CREDENTIALS = {
@@ -224,4 +253,110 @@ export function recentCost(list, days = 30, now = Date.now()) {
   const recent = list.filter((a) => tokenCount(a) > 0 && now - Date.parse(a.started_at) <= days * 86400000);
   const known = recent.filter((a) => typeof a.estimated_cost === 'number');
   return { total: known.reduce((sum, a) => sum + a.estimated_cost, 0), count: recent.length, unknown: recent.length - known.length };
+}
+
+// --- companies ----------------------------------------------------------------------
+
+const sentence = (text) => (text ? text[0].toUpperCase() + text.slice(1) : '');
+
+export const COMPANY_STATUSES = [
+  ['', 'Any status'], ['working', 'Working'], ['error', 'Error'], ['new', 'Not searched yet'],
+  ['notfound', 'Board not found'], ['hand', 'Check by hand'], ['off', 'Switched off'],
+];
+
+/** The last result of a company in words, and the statuses it counts under. */
+export function companyState(company) {
+  const error = sentence(String(company.last_error || ''));
+  const off = company.enabled ? [] : ['off'];
+  if (company.ats === 'manual') return { text: '', bad: false, keys: ['hand'] };
+  if (company.ats === 'auto') {
+    if (company.enabled) return { text: 'Board not found yet (still looking)', bad: false, keys: ['notfound'] };
+    const text = company.last_error?.startsWith('no public board found') ? 'No public board found' : error || 'Switched off before a board was found';
+    return { text, bad: false, keys: ['notfound', 'off'] };
+  }
+  if (error) return { text: company.enabled ? error : `Switched off: ${error}`, bad: true, keys: ['error', ...off] };
+  if (!company.enabled) return { text: 'Switched off', bad: false, keys: off };
+  if (company.last_ok_at) return { text: `Read ${formatAgo(company.last_ok_at)}`, bad: false, keys: ['working'] };
+  return { text: 'Not searched yet', bad: false, keys: ['new'] };
+}
+
+export function companyGroup(company) {
+  if (company.ats === 'demo') return 'Practice board';
+  const group = company.config?.group;
+  if (typeof group === 'string' && group.trim()) return group.trim();
+  return company.source === 'user' ? 'Added by you' : 'Other companies';
+}
+
+/** [[group, companies]]: yours first, the practice board last, the rest by name. */
+export function groupCompanies(list) {
+  const groups = new Map();
+  for (const company of list) {
+    const name = companyGroup(company);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(company);
+  }
+  const rank = (name) => ({ 'Added by you': 0, 'Other companies': 2, 'Practice board': 3 }[name] ?? 1);
+  return [...groups].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+export function filterCompanies(list, { q = '', system = '', status = '' } = {}) {
+  const words = q.trim().toLowerCase();
+  return list.filter((c) => (!words || c.name.toLowerCase().includes(words))
+    && (!system || c.ats === system) && (!status || companyState(c).keys.includes(status)));
+}
+
+// --- filters ------------------------------------------------------------------------
+
+/**
+ * Why a title pattern cannot work, or "". Patterns run in Python: what only Python knows
+ * (such as "(?i)" or "a++") is left for the server to judge.
+ */
+export function patternProblem(pattern) {
+  const known = pattern.replace(/\(\?P</g, '(?<');
+  if (/\(\?(?![:=!<])|[+*?}]\+/.test(known)) return '';
+  try {
+    new RegExp(known);
+    return '';
+  } catch (error) {
+    const reason = String(error.message).split(': ').pop();
+    return `“${pattern}” is not a valid pattern (${reason}).`;
+  }
+}
+
+/** One value per line, without the empty ones. */
+export const cleanLines = (lines) => (lines || []).map((line) => line.trim()).filter(Boolean);
+
+function wordList(items, joiner = 'or') {
+  const list = items.filter(Boolean);
+  return list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} ${joiner} ${list.at(-1)}`;
+}
+function some(items, most = 4) {
+  return items.length > most ? `${items.slice(0, most).join(', ')} or ${items.length - most} more` : wordList(items);
+}
+
+/** What the filters keep, as one sentence. */
+export function filterSummary(f) {
+  const parts = [];
+  const places = f.locations || [];
+  if (places.length) parts.push(`in ${some(places)}${f.allow_remote ? ', or remote' : ', not remote'}`);
+  else parts.push(f.allow_remote ? 'anywhere' : 'anywhere, but not remote');
+  if (f.companies_include?.length) parts.push(`at ${some(f.companies_include)}`);
+  if (f.companies_exclude?.length) parts.push(`not at ${some(f.companies_exclude)}`);
+  if (f.min_base_pay > 0) {
+    parts.push(`paying at least ${formatMoney(f.min_base_pay, f.pay_currency)} a year${f.include_unknown_pay ? ' or listing no pay' : ', with pay listed'}`);
+  } else if (f.include_unknown_pay === false) parts.push('that list their pay');
+  if (f.max_years_required !== null && f.max_years_required !== undefined) parts.push(`asking for ${f.max_years_required} years of experience at most`);
+  if (f.posted_within_days > 0) parts.push(`posted in the last ${f.posted_within_days} ${f.posted_within_days === 1 ? 'day' : 'days'}`);
+  if (f.min_fit_score > 0) parts.push(`with a fit score of ${f.min_fit_score} or more`);
+  if (f.require_role_word) parts.push('whose title names backend, platform, infrastructure, SRE, DevOps or cloud work');
+  const dropped = [
+    f.allow_unlevelled === false && 'titles without a level', !f.allow_junior && 'junior and intern', !f.allow_staff && 'staff and above',
+    !f.allow_managers && 'manager', !f.allow_other_disciplines && 'other kinds of work (frontend, mobile, QA, data)',
+  ];
+  let text = `Keeps jobs ${parts.join('; ')}.`;
+  if (dropped.some(Boolean)) text += ` Leaves out: ${wordList(dropped, 'and')}.`;
+  const skipped = [...(f.title_exclude || []), ...cleanLines(f.title_exclude_patterns)];
+  if (skipped.length) text += ` Skips titles with ${some(skipped)}.`;
+  if (cleanLines(f.title_include_patterns).length) text += ' Titles that match your “always keep” patterns skip the title rules.';
+  return text;
 }

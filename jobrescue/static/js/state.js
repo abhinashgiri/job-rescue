@@ -89,7 +89,10 @@ export function filtersTouched(filters) {
   if (!filters) return false;
   return ['companies_include', 'companies_exclude', 'locations', 'title_exclude'].some((k) => filters[k]?.length)
     || filters.min_base_pay > 0 || filters.max_years_required != null || filters.posted_within_days > 0
-    || filters.min_fit_score > 0 || filters.allow_remote === false || filters.include_unknown_pay === false;
+    || filters.min_fit_score > 0 || filters.allow_remote === false || filters.include_unknown_pay === false
+    || ['title_include_patterns', 'title_exclude_patterns'].some((k) => filters[k]?.length)
+    || filters.allow_unlevelled === false
+    || ['allow_staff', 'allow_junior', 'allow_managers', 'allow_other_disciplines', 'require_role_word'].some((k) => filters[k]);
 }
 
 export function setupProgress({ health, tracks, profile, filters, claudeTested }) {

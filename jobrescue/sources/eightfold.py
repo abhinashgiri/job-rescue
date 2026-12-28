@@ -11,7 +11,8 @@ import httpx
 from ..matching import parse_pay
 from ..models import Company, JobPosting
 from .base import (
-    JobList, SourceError, as_dict, get_json, host_part, iso_utc, job_items, join_places, number, remote_from_text, text,
+    JobList, SourceError, as_dict, get_json, host_part, iso_utc, job_items, join_places, number, page_limit, remote_from_text,
+    text,
 )
 from .html import html_to_text
 
@@ -30,10 +31,11 @@ class EightfoldAdapter:
     async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]:
         host, domain = _site(company.config, company.token)
         place = text(company.config.get("location", "India"))
+        pages = page_limit(company, MAX_PAGES)
         jobs: dict[str, JobPosting] = {}
         truncated = False
         for query in company.config.get("queries") or QUERIES:
-            for page in range(MAX_PAGES):
+            for page in range(pages):
                 data = await get_json(http, (
                     f"https://{host}/api/apply/v2/jobs?domain={domain}&location={quote(place)}"
                     f"&query={quote(text(query))}&start={page * PAGE_SIZE}&num={PAGE_SIZE}"
@@ -46,7 +48,7 @@ class EightfoldAdapter:
                 if len(items) < PAGE_SIZE:
                     break
             else:
-                truncated = truncated or number(data.get("count")) is None or number(data.get("count")) > MAX_PAGES * PAGE_SIZE
+                truncated = truncated or number(data.get("count")) is None or number(data.get("count")) > pages * PAGE_SIZE
         result = JobList(jobs.values())
         result.truncated = truncated
         return result

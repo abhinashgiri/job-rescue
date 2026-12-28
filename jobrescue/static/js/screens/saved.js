@@ -7,12 +7,13 @@ import { formatDate, browserWords } from '../format.js';
 function AnswerItem({ item, onChange }) {
   const { api } = useApp();
   const [edit, setEdit] = useState(null);
-  const where = item.scope === 'global' ? 'Used on every site' : `Used only on ${item.scope}`;
+  const company = item.scope.startsWith('company:') ? item.scope.slice(8) : '';
+  const where = item.scope === 'global' ? 'Used on every site' : company ? `Used only for applications to ${company}` : `Used only on ${item.scope}`;
   if (edit) {
     return html`<li class="saved"><form onSubmit=${(e) => e.preventDefault()}>
       <${TextArea} label="Question" rows=${2} value=${edit.question} onChange=${(question) => setEdit({ ...edit, question })} />
       <${TextArea} label="Answer" rows=${3} value=${edit.answer} onChange=${(answer) => setEdit({ ...edit, answer })} />
-      <${TextField} label="Where to use it" value=${edit.scope} hint="“global” for every site, or one site’s host name." onChange=${(scope) => setEdit({ ...edit, scope })} />
+      <${TextField} label="Where to use it" value=${edit.scope} hint="“global” for every site, “company:” and a name for one employer, or one site’s host name. Answers about one employer, like how you heard about it, are never used for another." onChange=${(scope) => setEdit({ ...edit, scope })} />
       <div class="row"><${ActionButton} type="submit" kind="primary" busyText="Saving…" done="Answer saved" disabled=${!edit.question.trim() || !edit.answer.trim()}
           onAct=${async () => { await api.saveAnswer(item.id, { ...edit, scope: edit.scope.trim() || 'global' }); await onChange(); setEdit(null); }}>Save answer<//>
         <button type="button" class="btn quiet" onClick=${() => setEdit(null)}>Cancel</button></div></form></li>`;

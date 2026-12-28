@@ -24,7 +24,7 @@ the user wherever a rule below says so.
 2. **No bot-check evasion.** No stealth plugins, no fingerprint spoofing, no CAPTCHA
    solvers, no proxy rotation. On a CAPTCHA / "verify you are human" / email or SMS
    verification, the agent calls `request_user_action` and the user does it in the
-   visible browser window. The browser is a normal, visible (headed) Chromium with a
+   visible browser window. One opt-in exception: see "Email codes". The browser is a normal, visible (headed) Chromium with a
    persistent profile.
 3. **Passwords never go to the model.** Account passwords are generated and typed
    locally by the `fill_secret` tool from the local secret store. The model only ever
@@ -70,6 +70,8 @@ job-rescue/
                               oracle, amazon, atlassian, gem), demo.py, detect.py,
                               discover.py (finds the board of `ats="auto"` companies),
                               seed_companies.json
+    autopilot.py     APPLY    picks and starts jobs after a search; status, pre-flight list
+    attention.py     APPLY    the debounced "applications need you" push
     notify.py        SOURCES  push alerts: `configured()`, `await send(title, body, click_url)`
     matching.py      SOURCES  track assignment + hard filters + pay/experience parsing
     scoring.py       SOURCES  Claude fit score (structured output)
@@ -132,6 +134,7 @@ UTC strings from `db.now()`. JSON columns are TEXT; use `db.dumps` / `db.loads`.
 - eightfold: `domain`, `location`, `queries`. Token: the site's host.
 - oracle: `host`, `site`, `location`, `queries`. Token: `host/site`.
 - smartrecruiters `country` (ISO code, default "in", "" = all), amazon `country` ("IND"), lever `eu`.
+- any system that is read in pages: `max_pages` (the system check sets it to 1, on a copy).
 - any: `group`, `note`; `allow_unlevelled: false`, `allow_staff: false` or `require_role_word:
   true` tighten the filters for that company; `discovery` (progress) and `discovered`
   (`{confirmed, checked}`) belong to `sources/discover.py`.
@@ -152,7 +155,7 @@ See `models.py`. The important ones: `Profile`, `Track`, `Filters`, `Company`,
 ```python
 # sources/base.py
 class SourceAdapter(Protocol):
-    ats: str                                   # "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "demo"
+    ats: str                                   # one of models.Ats, without "other", "auto" and "manual"
     async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]: ...
 ADAPTERS: dict[str, SourceAdapter]
 
@@ -186,7 +189,9 @@ and `events.publish("jobs", {"changed": n})` when rows change.
 ```python
 # apply/manager.py
 class ApplyManager:
-    async def start(self, job_id: int, track_id: int | None = None, mode: str | None = None) -> int  # application id
+    async def start(self, job_id: int, track_id: int | None = None, mode: str | None = None,
+                    origin: str = "user") -> int                # application id; origin: user | autopilot | batch
+    async def focus(self, application_id: int) -> None          # raise its browser tab
     async def answer(self, application_id: int, answer: str, remember: bool = False) -> None
     async def resume(self, application_id: int) -> None        # user finished a requested action
     async def approve_submit(self, application_id: int) -> None
@@ -194,8 +199,21 @@ class ApplyManager:
     async def shutdown(self) -> None
 ```
 
-One application runs at a time (a queue is fine); each runs as an asyncio task. Every
-state change is written to `applications` / `application_events` and published with
+Each application runs as an asyncio task. Only one acts on the browser at a time: the one
+that holds the **turn** (`_turn`, an `asyncio.Lock` that the system check takes too). A run
+that waits for the user **parks**: it keeps its tab and state and passes the turn on. After
+the reply it waits for the turn again, ahead of applications that have not started. At most
+`max_parked` runs are parked before new ones stop starting; one without a reply for
+`park_timeout_hours` ends as `cancelled`. Right before a queued one starts, the token budget is
+checked and the model recorded. An event with `data.retry` marks a run that the app itself cut
+short before anything was sent; autopilot may start that job again.
+
+`SharedBrowser` owns Chromium and its profile (started by the first session, closed with the
+last), `PlaywrightSession` is one application's tab plus the tabs its pages open, and never
+touches another. `bring_to_front(for_user=True)` is the user asking for a tab. Without it, a
+tab that a person was sent to stays on top until its own agent reads the page again.
+
+Every state change is written to `applications` / `application_events` and published with
 `events.publish("application", {"id": ..., "status": ...})`.
 
 Application statuses (`models.ApplicationStatus`): `queued`, `running`, `needs_answer`,
@@ -234,9 +252,10 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 | POST `/api/tracks/{id}/resume` | multipart `file` -> `Track` (stores file, extracts text) |
 | GET `/api/tracks/{id}/resume` | -> the file |
 | GET `/api/filters` / PUT `/api/filters` | `Filters` |
-| GET `/api/companies` | -> `[Company]` |
-| POST `/api/companies` | `{url}` or `{name, ats, token}` -> `Company` |
-| PUT `/api/companies/{id}` | `{enabled}` -> `Company` |
+| GET `/api/companies` | -> `[Company]`, with `config` (`group`, `note`, `discovery`, `discovered`) and `last_error` |
+| POST `/api/companies` | `{url, name?}` or `{name, ats, token, config?}` -> `Company`; `ats` is any system in `ADAPTERS` |
+| POST `/api/companies/enable` | `{ids, enabled}` -> `{changed}`; skips `manual` and `demo` rows |
+| PUT `/api/companies/{id}` | `{enabled?, config?}` -> `Company`; `config` replaces the old one (JSON object, at most 4000 characters) except `group`, `discovery` and `discovered`, which the app keeps |
 | DELETE `/api/companies/{id}` | -> `{ok}` (also removes its jobs; ones with an application stay, marked closed) |
 | POST `/api/search/run` | -> `SearchStatus` (starts a background sweep; 409 if running) |
 | GET `/api/search/status` | -> `SearchStatus` |
@@ -257,6 +276,12 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 | POST `/api/applications/{id}/resume` | -> `Application` |
 | POST `/api/applications/{id}/submit` | -> `Application` |
 | POST `/api/applications/{id}/cancel` | -> `Application` |
+| POST `/api/applications/{id}/focus` | -> `Application`; brings its browser tab to the front, 409 unless it waits for the user |
+| GET `/api/inbox` | -> `[Application]` that wait for the user, the longest wait first |
+| GET `/api/autopilot` | -> `{enabled, state, reason, next_search_at, interval_minutes, started_today, max_per_day, parked, queued, last_result}`; state: `off`, `idle`, `searching`, `applying`, `waiting_for_you`, `blocked` |
+| POST `/api/autopilot/run-now` | -> same; searches now, 409 with the reason when it cannot run |
+| GET `/api/preflight` | -> `[{key, label, hint, options, answered, skipped}]`, the facts that forms ask for most |
+| POST `/api/preflight/{key}` | `{value}` -> same list; saved to the profile or the answer bank, null = ask me each time |
 | GET `/api/answers` | -> `[Answer]` |
 | PUT `/api/answers/{id}` / DELETE `/api/answers/{id}` | `{question, answer, scope}` |
 | GET `/api/accounts` | -> `[{id, host, email, created_at}]` (accounts the agent created on employer sites) |
@@ -264,7 +289,10 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 | DELETE `/api/accounts/{id}` | -> `{ok}` (forgets the record and the stored password) |
 | GET `/api/notifications` | -> `{configured: ["ntfy", "telegram"], saved: [secret names], notify_new_matches}` (never the values) |
 | PUT `/api/notifications` | `{ntfy_topic?, ntfy_token?, telegram_bot_token?, telegram_chat_id?}` -> same; "" removes a value |
-| POST `/api/notifications/test` | -> `{ok}`; 503 when `jobrescue.notify` is missing |
+| POST `/api/notifications/test` | -> `{ok, delivered: [channel]}`; 409 when nothing is set up, 502 when a channel did not deliver |
+| GET `/api/email-access` | -> `{enabled, tested, saved: [secret names], host, port, user_hint}` (never the password; `user_hint` like `as…@example.com`) |
+| PUT `/api/email-access` | `{imap_host?, imap_port?, imap_user?, imap_password?, enabled?}` -> same; "" removes a value. Any change switches it off until the next test; a new host, port or user without a password drops the saved password; `enabled: true` is 409 before a passed test |
+| POST `/api/email-access/test` | -> `{ok, detail}` (TLS login, read-only look at the inbox); 409 when values are missing |
 | GET `/api/demo/submissions` | -> `[{id, job_slug, fields, files, created_at}]` (what the practice board received) |
 | POST `/api/system-check` | `{include_sources, include_browser, include_claude}` (default true, true, false) -> `SystemCheckReport` so far (starts it in the background; 409 if running) |
 | GET `/api/system-check` | -> `SystemCheckReport`: the running check, else the last stored one (`started_at` is "" when there is none) |
@@ -277,6 +305,40 @@ The server binds to 127.0.0.1 only and rejects requests whose `Host` header is n
 loopback name (DNS-rebinding guard); state-changing routes require the
 `X-JobRescue: 1` header (the UI sends it), so another site open in the user's browser
 cannot drive the app.
+
+## Email codes
+
+Opt-in, off by default. `apply/emailcodes.py` reads the user's mailbox (IMAP over TLS with
+certificate checks, never plaintext or STARTTLS) for the code or link a site mails after an
+account is created. Two tools use it: `fill_email_code(ref)` and `open_email_link()`. Both are
+always in the tool list; when the feature is off they refuse and point to `request_user_action`.
+
+- `emailcodes.enabled()` = the setting is on, the values are complete, and they passed the test.
+- Read-only: `EXAMINE` and `BODY.PEEK` only. From the newest 15 messages it reads sender,
+  subject, time and `Authentication-Results`; a body only when the sender qualifies. Attachments
+  are skipped, and at most 256 kB of a message is fetched.
+- A sender qualifies when its registrable domain is a site of this application, or a sender of
+  the job-board system the application is on (`MAIL_SYSTEMS`, unverified). A recorded
+  dkim/spf/dmarc failure for that domain rules the message out.
+- A link must be plain https on such a site and pass the run's `SiteAllowlist`; an email never
+  adds a site. A link that would send the application is left to the user.
+- The code goes into the run's `Redactor` before it is typed. It is recorded as "•••" with
+  source `secret`, and the model gets no screenshot while it is in view.
+- Anything unclear (several codes, unknown sender, one box per digit) goes to the user.
+
+## Autopilot and answers
+
+`autopilot.py` runs after every successful search (`services._run_search`), picks jobs and
+starts them through `api/jobs.start_application`, the same path as the Apply button. It adds
+automation around the rules above and never through them, and it writes no setting.
+`attention.py` sends the "applications need you" push; it holds no question or answer.
+
+`Answer.scope` is `global`, a host (consents, saved under their exact text), or
+`company:<name>` for questions about one employer (`apply/answerscope.py`; in doubt a question
+is about the employer). `PendingRequest.remember_scope` says where a remembered answer goes,
+"" when it cannot be remembered. A `global` answer never answers a question about an employer.
+`consent_reuse="same_wording"` lets a host-scoped yes count on any site with the same normalised
+wording, unless this site has an answer of its own; `ToolExecutor` lists each reuse.
 
 ## System check
 

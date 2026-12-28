@@ -19,7 +19,22 @@ from .smartrecruiters import SmartRecruitersAdapter
 from .workable import WorkableAdapter
 from .workday import WorkdayAdapter
 
-__all__ = ["ADAPTERS", "SourceAdapter", "SourceError"]
+__all__ = ["ADAPTERS", "SourceAdapter", "SourceError", "system_name", "system_names"]
+
+_NAMES = {
+    "smartrecruiters": "SmartRecruiters", "oracle": "Oracle Recruiting", "amazon": "Amazon jobs",
+    "atlassian": "Atlassian careers", "demo": "Practice board",
+}
+
+
+def system_name(ats: str) -> str:
+    """What people call the system (static/js/format.js has the same names)."""
+    return _NAMES.get(ats, ats.title())
+
+
+def system_names() -> list[str]:
+    """Every real system this app can read."""
+    return [system_name(ats) for ats in ADAPTERS if ats != "demo"]
 
 
 class _DemoProxy:

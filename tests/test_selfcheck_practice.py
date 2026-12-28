@@ -46,6 +46,13 @@ async def test_the_claude_kind_is_a_dry_run_and_reports_its_use():
     assert app.dry_run and app.status == "filled_not_submitted"
 
 
+def test_tokens_read_from_the_cache_are_counted():
+    from jobrescue.models import Application
+
+    app = Application(id=1, job_id=1, status="filled_not_submitted", steps=2, input_tokens=1000, cache_read_tokens=4500, output_tokens=50)
+    assert "2 steps, 5,500 tokens in and 50 out" in practicerun._judge(app, "claude", "")[1]
+
+
 async def test_failures_are_told_apart(monkeypatch):
     finish = ScriptedModel([("finish", {"outcome": "failed", "summary": "No button."})])
     outcome = await practicerun.run(Request(timeout=30), browser_factory=BoardBrowser, model_factory=lambda: finish)

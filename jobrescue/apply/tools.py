@@ -10,14 +10,18 @@ import base64
 import re
 import secrets as _secrets
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional, Protocol, Union
+from urllib.parse import unquote
 
 from .. import config, repo
-from ..models import Application, FilledField, Job, PendingRequest, Profile, Track
+from ..models import Answer, Application, FilledField, Job, PendingRequest, Profile, Track
+from .answerscope import COMPANY_PREFIX, GLOBAL, company_scope, is_about_employer
+from . import emailcodes
 from .browser import BrowserClosed, BrowserError, BrowserSession
 from .secrets_tool import MASK, Redactor, has_site_password, site_password
-from .sites import SiteAllowlist, host_of, is_app_itself, is_loopback, is_sign_in_host, site_key
+from .sites import ATS_SITES, SiteAllowlist, host_of, is_app_itself, is_loopback, is_sign_in_host, registrable, site_key
 from .snapshot import FIELD_KINDS, HUMAN_CHECK_HOSTS, Element, PageSnapshot, render_changes, render_full
 
 # ----------------------------------------------------------------------------
@@ -160,6 +164,18 @@ TOOLS: list[dict[str, Any]] = [
             "summary": {"type": "string", "description": "What happened, for the user, in plain words."},
         },
     ),
+    _tool(
+        "fill_email_code",
+        "Have the app read the code this site just emailed and type it into the field that asks for it. You never "
+        "see the code. It can take two minutes. If it refuses, use request_user_action.",
+        {"ref": _REF},
+    ),
+    _tool(
+        "open_email_link",
+        "For a site that emails a confirmation link instead of a code: have the app find that link and open it in "
+        "this page. It can take two minutes. If it refuses, use request_user_action.",
+        {},
+    ),
 ]
 
 _SCHEMAS = {t["name"]: t["input_schema"] for t in TOOLS}
@@ -266,6 +282,12 @@ def is_yes(answer: str) -> bool:
     return bool(_POSITIVE.match(text)) and not _NEGATIVE.search(text)
 
 
+def is_reusable_consent(answer: Answer) -> bool:
+    """A remembered yes to a consent. Those are saved under the site they were given on."""
+    on_a_site = answer.scope != GLOBAL and not answer.scope.startswith(COMPANY_PREFIX)
+    return on_a_site and is_yes(answer.answer) and is_consent_label(answer.question)
+
+
 _REVEAL_PASSWORD = re.compile(r"\b(show|reveal|view|unhide|display|toggle|see)\b.*\bpassword\b|\bpassword\b.*\b(visibility|visible)\b")
 _ASKS_SECRET = re.compile(r"\b(password|passcode|passphrase|one-time code|otp|verification code|security code|captcha|2fa|pin code)\b", re.I)
 
@@ -288,7 +310,9 @@ class UserChannel(Protocol):
     """How the executor reaches the user. The manager owns the real one."""
 
     async def ask(self, pending: PendingRequest, *, host: str = "", remember_as: str = "") -> UserReply:
-        """Show `pending`, wait, and return the user's reply. Raises CancelledError on cancel."""
+        """Show `pending`, wait, and return the user's reply. Other applications may use the
+        browser meanwhile, and hours can pass: read the page again before acting on it.
+        Raises CancelledError on cancel, and RunEnded when no reply came in time."""
 
     def set_status(self, status: str) -> None: ...
 
@@ -328,6 +352,7 @@ class _State:
     records: list[_Record] = field(default_factory=list)
     user_answers: list[str] = field(default_factory=list)
     consents: list[str] = field(default_factory=list)  # normalised texts the user said yes to
+    reused: list[str] = field(default_factory=list)  # consents taken from a yes given on another site
     bank_used: set[str] = field(default_factory=set)
     new_accounts: list[str] = field(default_factory=list)  # hosts a new password was typed on
     account_forms_sent: set[str] = field(default_factory=set)  # of those, where the page then moved on
@@ -372,6 +397,9 @@ class ToolExecutor:
         self._last_ok_url = job.apply_url or job.url
         self._notes: list[str] = []
         self._shots = 0
+        self._started = datetime.now(timezone.utc)
+        self._mails_used: set[str] = set()  # message ids whose code or link was used
+        self._email_code = ""  # the last code typed, never shown to anyone
 
     # --- entry points ----------------------------------------------------------
 
@@ -565,13 +593,33 @@ class ToolExecutor:
         if want and any(want == given or (len(want) >= 25 and want in given) for given in self.state.consents):
             return
         host = self.site_host()
-        for answer in repo.list_answers():
-            if answer.scope == host and is_yes(answer.answer) and want and want == _norm(answer.question):
-                return
+        same = [a for a in repo.list_answers() if want and want == _norm(a.question)]
+        here = [a for a in same if a.scope == host]
+        if any(is_yes(a.answer) for a in here):
+            return
+        elsewhere = next((a for a in same if self._counts_everywhere(a)), None)
+        if elsewhere is not None and not here:  # a "no" given on this very site wins
+            self._reuse(elsewhere)
+            return
         raise ToolError(
             "This is a consent or attestation, so the user decides. Call ask_user with sensitive=true and "
             f'field_label set to the full text, word for word: "{text}"'
         )
+
+    @staticmethod
+    def _counts_everywhere(answer: Answer) -> bool:
+        return config.get_settings().consent_reuse == "same_wording" and is_reusable_consent(answer)
+
+    def _reuse(self, answer: Answer) -> None:
+        line = f'"{answer.question}" (your yes was given on {answer.scope})'
+        if line not in self.state.reused:
+            self.state.reused.append(line)
+            self._event("note", f"Reused your earlier yes to {line}")
+
+    def _reused_note(self) -> str:
+        if not self.state.reused:
+            return ""
+        return "Consents reused from your earlier yes:\n" + "\n".join(f"- {line}" for line in self.state.reused)
 
     def site_host(self) -> str:
         return host_of(self.browser.current_url()) or host_of(self._last_ok_url)
@@ -600,6 +648,7 @@ class ToolExecutor:
 
     async def _tool_screenshot(self) -> Content:
         await self._ensure_site()
+        await self._refuse_picture_of_code()
         _, path = await self._capture("Took a screenshot")
         data = base64.standard_b64encode(path.read_bytes()).decode("ascii")
         return [
@@ -729,13 +778,14 @@ class ToolExecutor:
         self._event("question", question)
         reply = await self.channel.ask(
             PendingRequest(
-                kind="answer", prompt=question, options=["Yes, create the account", "No, stop here"], sensitive=True
+                kind="answer", prompt=question, options=["Yes, create the account", "No, stop here"], sensitive=True,
+                remember_scope="",
             ),
             host=host,
         )
         self._event("answer", reply.text)
         if not is_yes(reply.text):
-            sent = self._sent_note()
+            sent = self.sent_note()
             raise RunEnded(
                 "filled_not_submitted",
                 f"Dry run: stopped before creating an account on {host}. "
@@ -860,7 +910,9 @@ class ToolExecutor:
         )
         self._event("question", question)
         reply = await self.channel.ask(
-            PendingRequest(kind="answer", prompt=question, options=["Yes, press it", "No"], field_label=el.name),
+            PendingRequest(
+                kind="answer", prompt=question, options=["Yes, press it", "No"], field_label=el.name, remember_scope="",
+            ),
             host=host,
         )
         self._event("answer", reply.text)
@@ -921,7 +973,14 @@ class ToolExecutor:
             raise ToolError("The question is empty.")
         sensitive = sensitive or is_consent_label(label)
         host = self.site_host()
-        saved = self._saved_answer(question, label, sensitive, host)
+        # A consent is saved under its exact text; other answers may use a general wording.
+        remember_as = (label or question) if sensitive else (
+            self.redact((remember_hint or "").strip()) or _unmarked(label) or question
+        )
+        about_employer = not sensitive and is_about_employer(
+            [label or question, remember_as], self.job.company, spoken=question
+        )
+        saved = self._saved_answer(question, label, sensitive, host, about_employer)
         if saved is not None:
             self._heard(question, label, saved, sensitive)
             self._event("note", f"Used your saved answer for {label or question}")
@@ -931,11 +990,10 @@ class ToolExecutor:
             PendingRequest(
                 kind="answer", prompt=question, options=[self.redact(o) for o in options][:20],
                 field_label=label, sensitive=sensitive,
+                remember_scope=host if sensitive else (company_scope(self.job.company) or host) if about_employer else GLOBAL,
             ),
             host=host,
-            # A consent is saved under its exact text; other answers may use a general wording.
-            remember_as=(label or question) if sensitive
-            else (self.redact((remember_hint or "").strip()) or _unmarked(label) or question),
+            remember_as=remember_as,
         )
         self._event("answer", reply.text)
         self._heard(question, label, reply.text, sensitive)
@@ -946,19 +1004,32 @@ class ToolExecutor:
         if sensitive and is_yes(answer):
             self.state.consents += [_norm(question), _norm(label)]
 
-    def _saved_answer(self, question: str, label: str, sensitive: bool, host: str) -> Optional[str]:
+    def _saved_answer(
+        self, question: str, label: str, sensitive: bool, host: str, about_employer: bool
+    ) -> Optional[str]:
         """A remembered answer to exactly this question, used at most once per run so that a
-        rejected answer can still be asked again."""
+        rejected answer can still be asked again. One about this employer never comes from
+        an answer saved for everywhere."""
+        scopes = {host} if sensitive else {host, company_scope(self.job.company) or host}
+        if not sensitive and not about_employer:
+            scopes.add(GLOBAL)
         plain = (lambda text: text) if sensitive else _unmarked  # a consent has to match word for word
         wanted = {_norm(plain(t)) for t in (question, label) if t}
+        elsewhere = None
         for answer in repo.list_answers():
             key = _norm(plain(answer.question))
-            if key in wanted and key not in self.state.bank_used and (
-                answer.scope == host or (answer.scope == "global" and not sensitive)
-            ):
+            if key not in wanted or key in self.state.bank_used:
+                continue
+            if answer.scope in scopes:
                 self.state.bank_used.add(key)
                 return answer.answer
-        return None
+            if sensitive and elsewhere is None and self._counts_everywhere(answer):
+                elsewhere = answer
+        if elsewhere is None:
+            return None
+        self.state.bank_used.add(_norm(elsewhere.question))
+        self._reuse(elsewhere)
+        return elsewhere.answer
 
     async def _tool_request_user_action(self, action: str, reason: str) -> str:
         prompt = self.redact(" ".join(p for p in (action.strip(), reason.strip()) if p))
@@ -995,6 +1066,8 @@ class ToolExecutor:
 
     def _review_text(self, summary: str) -> str:
         parts = [summary.strip() or "The form is filled in."]
+        if reused := self._reused_note():
+            parts.append(reused)
         written = [f for f in self.filled if f.source == "generated"]
         if written:
             parts.append("Written by Claude, please read before sending:\n" + "\n".join(f"- {f.label}: {f.value}" for f in written))
@@ -1019,7 +1092,7 @@ class ToolExecutor:
             return any(at == label and value.startswith(shown[:-1]) for at, value in entered)
         return (label, shown) in entered
 
-    def _sent_note(self) -> str:
+    def sent_note(self) -> str:
         """What has already reached the site in this run, even though the application was not submitted."""
         hosts = list(dict.fromkeys(self.state.new_accounts))
         created = [h for h in hosts if h in self.state.account_forms_sent]
@@ -1047,7 +1120,7 @@ class ToolExecutor:
         if self.application.dry_run:
             raise RunEnded(
                 "filled_not_submitted",
-                f"Dry run: the form was filled in and the final submit was not pressed.{self._sent_note()}\n\n{review}",
+                f"Dry run: the form was filled in and the final submit was not pressed.{self.sent_note()}\n\n{review}",
             )
         if self.application.mode == "review":
             reply = await self.channel.ask(
@@ -1059,7 +1132,7 @@ class ToolExecutor:
                     f"You chose not to submit again. {earlier}" if earlier
                     else "You chose not to submit, so the final submit was not pressed."
                 )
-                raise RunEnded("filled_not_submitted", f"{said}{self._sent_note()}\n\n{review}")
+                raise RunEnded("filled_not_submitted", f"{said}{self.sent_note()}\n\n{review}")
             self._event("answer", "You approved the submission")
             el = await self._find_again(el)
         elif self.state.submit_attempts >= MAX_AUTO_SUBMITS:
@@ -1101,12 +1174,12 @@ class ToolExecutor:
                     "Nothing was submitted in this run. Call ready_to_submit with the final button, or finish "
                     "with the outcome that is true."
                 )
-            raise RunEnded("submitted", summary)
+            raise RunEnded("submitted", "\n\n".join(p for p in (summary, self._reused_note()) if p))
         warning = self.unconfirmed_submit()
         if outcome == "filled_not_submitted":
             if warning:
                 raise RunEnded("failed", summary, error=warning)
-            raise RunEnded("filled_not_submitted", summary + self._sent_note())
+            raise RunEnded("filled_not_submitted", summary + self.sent_note())
         raise RunEnded("failed", summary, error=" ".join(p for p in (summary, warning) if p))
 
     def unconfirmed_submit(self) -> str:
@@ -1117,3 +1190,101 @@ class ToolExecutor:
             "The submit button was pressed, but the result was not confirmed. Check the site or your email "
             "before applying again."
         )
+
+    # --- tools: the verification email -----------------------------------------
+    # Off unless the user set up a mailbox and switched it on (see emailcodes.py).
+
+    async def _verification(self, want: emailcodes.Kind, url: str) -> emailcodes.Verification:
+        """The code or link this site mailed during this run, or a refusal that says what to do instead."""
+        instead = "Call request_user_action and ask the user to do this step in the browser."
+        if not emailcodes.enabled():
+            raise ToolError(f"Reading emailed codes is not set up. {instead}")
+        if not self.sites.allows(url):
+            raise ToolError(f"This page is not part of this job's site, so the mailbox was not read. {instead}")
+        sites = {registrable(host_of(u)) for u in (url, self.job.url, self.job.apply_url) if u}
+        sites.update(ATS_SITES.get(self.job.ats, ()))
+        self._event("note", "Looking for the verification email in your mailbox")
+        try:
+            found = await emailcodes.wait_for_verification(
+                allowed_sites=sites - {""},
+                company=self.job.company,
+                since=max(self._started, datetime.now(timezone.utc) - timedelta(minutes=30)),
+                want=want,
+                skip=self._mails_used,
+            )
+        except emailcodes.MailboxError as exc:
+            raise ToolError(f"{exc} {instead}") from None
+        if found is None:
+            raise ToolError(f"No {want} from this site arrived in time. {instead}")
+        return found
+
+    async def _code_field(self, ref: str) -> Element:
+        el = await self._element(ref)
+        if _norm(self._label(el)) in ("password", "confirm password"):
+            raise ToolError("Passwords are typed by the app: use fill_secret on this field.")
+        if el.kind not in ("text", "combobox") and not el.is_password:
+            raise ToolError(f'"{el.name}" is a {el.kind}, not a field for a code.')
+        return el
+
+    async def _tool_fill_email_code(self, ref: str) -> str:
+        here = self.browser.current_url()
+        if not self.sites.allows(here):  # refuse here: the checks below would ask the user about the site
+            raise ToolError("This page is not part of this job's site, so the mailbox was not read. Take a snapshot.")
+        el = await self._code_field(ref)
+        url = el.frame_url or here
+        found = await self._verification("code", url)
+        code = found.value
+        # Before anything can echo it. Sites show a code in groups too.
+        for form in (code, *(f"{code[:i]}{gap}{code[i:]}" for i in (3, len(code) // 2) for gap in " -")):
+            self.redact.add(form)
+        self._event("tool", f"Read the verification email from {found.sender_domain}")
+        el = await self._code_field(ref)  # the page may have moved on during the wait
+        if host_of(el.frame_url or self.browser.current_url()) != host_of(url):
+            raise ToolError("The page changed while waiting for the email. Take a snapshot.")
+        self._mails_used.add(found.message_id)
+        self._email_code = code
+        try:
+            await self.browser.fill(ref, code)
+            now = (await self._refresh()).get(ref)
+            if now is not None and not now.is_password and 0 < len(re.sub(r"\W", "", now.value)) < len(re.sub(r"\W", "", code)):
+                # One box per digit: the listing would show them one by one, past the redactor.
+                await self.browser.fill(ref, "")
+                raise ToolError(
+                    "This field does not take the whole code at once. Call request_user_action and ask the user to type it in the browser."
+                )
+        except BrowserClosed:
+            raise
+        except BrowserError:
+            raise ToolError("The code could not be typed into this field. Take a snapshot, then use request_user_action.") from None
+        self._record(ref, self._label(el), MASK, "secret")
+        return await self._after("typed the emailed code")
+
+    async def _tool_open_email_link(self) -> str:
+        found = await self._verification("link", self.browser.current_url())
+        url = found.value
+        self._hide_link(url)
+        self._event("tool", f"Read the verification email from {found.sender_domain}")
+        if not self.sites.allows(url):
+            raise ToolError(
+                f"The link in the email opens {host_of(url)}, which is not part of this job's site, so it was not "
+                "opened. Call request_user_action and ask the user to open it."
+            )
+        self._mails_used.add(found.message_id)
+        await self.browser.goto(url)
+        self._event("tool", f"Opened the confirmation link on {host_of(url)}")
+        return f"Opened the link from the email on {host_of(url)}.\n{await self._show(full=True)}"
+
+    def _hide_link(self, url: str) -> None:
+        """Keep the link's one-time part out of listings, also after a redirect that carries it along."""
+        for part in re.split(r"[/?&=#;]", url.split("://", 1)[1].partition("/")[2]):
+            for text in {part, unquote(part)}:
+                if len(text) >= 6 and not re.fullmatch(r"[a-z_-]+", text):  # plain words such as verify-email stay
+                    self.redact.add(text)
+                    self.redact.add(text[:16])  # a listing cuts a long address short
+
+    async def _refuse_picture_of_code(self) -> None:
+        """A picture cannot be redacted, so the model gets none while the emailed code is in view."""
+        if self._email_code:
+            page = await self._refresh()
+            if any(self._email_code in re.sub(r"[ -]", "", e.value) for e in page.elements):
+                raise ToolError("The emailed code is showing on this page. Go on to the next step first.")

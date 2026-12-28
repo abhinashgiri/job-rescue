@@ -47,6 +47,7 @@ class JsdomBrowser:
         self.log: list[tuple[str, str]] = []  # (what the agent did, label of the element)
         self.page_errors: list[str] = []  # uncaught errors of the page's own scripts
         self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.raised = 0
         self._process: Any = None
         self._lock = asyncio.Lock()
         self._url = "about:blank"
@@ -155,8 +156,8 @@ class JsdomBrowser:
     async def screenshot(self, path: Path) -> None:
         Path(path).write_bytes(PNG)  # nothing is painted here; the file only has to be a picture
 
-    async def bring_to_front(self) -> None:
-        return None
+    async def bring_to_front(self, *, for_user: bool = False) -> None:
+        self.raised += for_user  # there is no window to show; the test only checks who was asked for
 
     # --- the person at the keyboard (call these from another thread) -----------------
 

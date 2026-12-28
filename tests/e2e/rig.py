@@ -190,6 +190,14 @@ class Rig:
             else:
                 raise AssertionError(f"unexpected stop: {app['status']}")
 
+    def waiting_in_inbox(self, count: int) -> list[dict[str, Any]]:
+        """The inbox, once `count` applications wait there and nothing else is going on."""
+        def settled() -> Any:
+            active = [a for a in self.get("/api/applications") if a["status"] not in OVER]
+            inbox = self.get("/api/inbox")
+            return inbox if len(inbox) == len(active) == count else None
+        return self.until(settled, f"{count} applications in the inbox")
+
     def submissions(self) -> list[dict[str, Any]]:
         return self.get("/api/demo/submissions")
 

@@ -41,7 +41,7 @@ MAX_DETAIL = 300
 
 SOURCE_TIMEOUT = 20.0
 SOURCES_TIMEOUT = 30.0  # all boards together
-SOURCES_AT_ONCE = 4
+SOURCES_AT_ONCE = 6
 BROWSER_TIMEOUT = 90.0
 PRACTICE_TIMEOUT = 180.0
 CLAUDE_PRACTICE_TIMEOUT = 600.0
@@ -77,6 +77,7 @@ class Check:
     title: str
     timeout: float
     run: Callable[[Context], Awaitable[Found]]
+    late: Optional[Found] = None  # the result when its time runs out; None = it failed
 
 
 # --- what may be written into a report -------------------------------------------
@@ -221,7 +222,15 @@ async def _claude_call(_: Context) -> Found:
 # --- job boards ------------------------------------------------------------------------------
 
 # Where each board's answer keeps its jobs, to name what is missing from an odd one.
-_LIST_FIELDS = {"greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content"}
+_LIST_FIELDS = {
+    "greenhouse": "jobs", "ashby": "jobs", "smartrecruiters": "content", "workable": "jobs", "recruitee": "offers",
+    "workday": "jobPostings", "eightfold": "positions", "amazon": "jobs",
+}
+# Systems whose full reading takes many spaced requests. The check asks for one page of one
+# search, so running out of time says little about the real search.
+_MANY_PAGES = ("workday", "eightfold", "oracle", "amazon", "smartrecruiters")
+_SEARCHED = ("workday", "eightfold", "oracle")  # read through search terms (config["queries"])
+_LATE = "Timed out (the full search may still work)."
 _FIELD_NAME = re.compile(r"[A-Za-z_][\w-]{0,40}")
 
 
@@ -294,6 +303,17 @@ def _source_problem(exc: Exception, watch: _Watch) -> Found:
     return "fail", f"{message[:1].upper()}{message[1:]}." if isinstance(exc, SourceError) else _reason(exc)
 
 
+def _sample(company: Company) -> Company:
+    """The company, set up to be read as briefly as its system allows. Never stored."""
+    if company.ats not in _MANY_PAGES:
+        return company
+    settings = {**company.config, "max_pages": 1}
+    if company.ats in _SEARCHED:
+        given = settings.get("queries")
+        settings["queries"] = given[:1] if isinstance(given, list) and given else ["software engineer"]
+    return company.model_copy(update={"config": settings})
+
+
 def _source_check(company: Company, timeout: float) -> Callable[[Context], Awaitable[Found]]:
     async def run(_: Context) -> Found:
         from .sources import ADAPTERS
@@ -303,16 +323,19 @@ def _source_check(company: Company, timeout: float) -> Callable[[Context], Await
         adapter = ADAPTERS.get(company.ats)
         if adapter is None:
             return "fail", f"{who}there is no adapter for this board system."
+        brief = company.ats in _MANY_PAGES
         watch = _Watch(company.ats)
         hooks = {"response": [watch]}
         try:
             async with asyncio.timeout(timeout - 1), httpx.AsyncClient(
                 timeout=timeout, headers={"User-Agent": USER_AGENT}, follow_redirects=True, event_hooks=hooks
             ) as http:
-                jobs = await adapter.list_jobs(company, http)
+                jobs = await adapter.list_jobs(_sample(company), http)
         except TimeoutError:
             if watch.status in _BLOCKED:  # an adapter waits and tries again after HTTP 429
                 return "fail", f"{who}The job board blocked the request (HTTP {watch.status})."
+            if brief:
+                return "warn", who + _LATE
             return "fail", f"{who}The job board took too long to answer."
         except Exception as exc:
             status, detail = _source_problem(exc, watch)
@@ -320,10 +343,10 @@ def _source_check(company: Company, timeout: float) -> Callable[[Context], Await
         if not jobs and watch.listed:
             return "fail", f"{who}the board listed {watch.listed} jobs, but none could be read. A job has: {watch.item}."
         if not jobs:
-            return "warn", f"{who}the board answered, but lists no open jobs."
+            return "warn", f"{who}the board answered, but lists no open jobs{' for one short search' if brief else ''}."
         texts = sum(bool(j.description_text) for j in jobs)
         places = sum(bool(j.location) for j in jobs)
-        return "ok", f"{who}{len(jobs)} jobs read ({texts} with a description, {places} with a place)."
+        return "ok", f"{who}{len(jobs)} jobs read ({texts} with a description, {places} with a place){', from one page' if brief else ''}."
 
     return run
 
@@ -342,13 +365,14 @@ def pick_companies(companies: list[Company]) -> list[Company]:
 
 
 def _source_checks() -> list[Check]:
+    from .sources import system_name
+
     # The practice board needs no network, so it is always there and must always pass.
     practice = Company(name="Practice board", ats="demo", token="practice", source="demo")
     chosen = [practice] + [c for c in pick_companies(repo.list_companies()) if c.ats != "demo"]
-    names = {"demo": "Practice board", "smartrecruiters": "SmartRecruiters"}
     return [
-        Check(f"source-{c.ats}", f"Job board: {names.get(c.ats, c.ats.title())}", SOURCE_TIMEOUT,
-              _source_check(c, SOURCE_TIMEOUT))
+        Check(f"source-{c.ats}", f"Job board: {system_name(c.ats)}", SOURCE_TIMEOUT,
+              _source_check(c, SOURCE_TIMEOUT), late=None if c is practice else ("warn", f"{c.name}: {_LATE}"))
         for c in chosen
     ]  # fmt: skip
 
@@ -579,7 +603,7 @@ async def _one(check: Check, ctx: Context, deadline: Optional[float] = None) -> 
     except Skip as exc:
         status, detail = "skipped", str(exc)
     except TimeoutError:
-        status, detail = "fail", f"No result after {limit:.0f} seconds."
+        status, detail = check.late or ("fail", f"No result after {limit:.0f} seconds.")
     except (Failed, services.ServiceUnavailable) as exc:
         status, detail = "fail", str(exc)
     except Exception as exc:

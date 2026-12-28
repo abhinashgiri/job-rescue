@@ -11,7 +11,7 @@ import inspect
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
-from . import events
+from . import autopilot, events
 
 if TYPE_CHECKING:
     from .apply.manager import ApplyManager
@@ -28,6 +28,7 @@ class ServiceUnavailable(RuntimeError):
 _search_runner: Any = None
 _apply_manager: Any = None
 _search_task: Optional[asyncio.Task[None]] = None
+next_search_at: str = ""  # when the scheduled search is due, "" when none is; kept by app.periodic_search
 
 
 def get_search_runner() -> "SearchRunner":
@@ -83,6 +84,7 @@ def search_running() -> bool:
 async def _run_search(runner: "SearchRunner") -> None:
     try:
         await runner.run()
+        await autopilot.after_search()
     except asyncio.CancelledError:
         raise
     except Exception:

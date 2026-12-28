@@ -218,7 +218,8 @@ def _judge(app: Optional[Application], kind: str, stopped: str) -> tuple[bool, s
     if app is None:
         return False, "The practice application disappeared."
     steps = f"{app.steps} step{'' if app.steps == 1 else 's'}"
-    tokens = f", {app.input_tokens:,} tokens in and {app.output_tokens:,} out" if kind == "claude" else ""
+    read = app.input_tokens + app.cache_read_tokens
+    tokens = f", {read:,} tokens in and {app.output_tokens:,} out" if kind == "claude" else ""
     wanted = "submitted" if kind == "rules" else "filled_not_submitted"
     if stopped or app.status != wanted:
         reason = stopped or app.error.split(" Details are in ")[0] or app.summary or f"it ended as {app.status}"

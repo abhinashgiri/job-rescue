@@ -64,6 +64,13 @@ class SourceAdapter(Protocol):
 ADAPTERS: dict[str, SourceAdapter] = {}
 
 
+def page_limit(company: Company, usual: int) -> int:
+    """How many pages to read per search: `usual`, or fewer when config["max_pages"] says so
+    (the system check reads one)."""
+    asked = company.config.get("max_pages")
+    return min(asked, usual) if type(asked) is int and asked > 0 else usual
+
+
 def path_part(token: str) -> str:
     return quote(token, safe="")
 

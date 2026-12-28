@@ -8,8 +8,10 @@ from . import (
     accounts,
     answers,
     applications,
+    autopilot,
     companies,
     demo_submissions,
+    emailaccess,
     events,
     filters,
     health,
@@ -28,8 +30,8 @@ def build_router() -> APIRouter:
     api = APIRouter(prefix="/api")
     for module in (
         session, health, settings, profile, tracks, filters, companies, search, jobs,
-        applications, answers, accounts, demo_submissions, events, notifications,
-        systemcheck,
+        applications, autopilot, answers, accounts, demo_submissions, events, notifications,
+        systemcheck, emailaccess,
     ):  # fmt: skip
         api.include_router(module.router)
     return api

@@ -23,6 +23,7 @@ from .models import (
     PayRange,
     PendingRequest,
     Track,
+    WAITING_STATUSES,
 )
 
 # --- tracks -------------------------------------------------------------------
@@ -194,6 +195,7 @@ def row_to_application(row: sqlite3.Row) -> Application:
         status=row["status"],
         mode=row["mode"],
         dry_run=bool(row["dry_run"]),
+        origin=row["origin"],
         started_at=row["started_at"],
         updated_at=row["updated_at"],
         finished_at=row["finished_at"],
@@ -248,6 +250,17 @@ def list_applications(*, stage: str = "", status: str = "", q: str = "") -> list
     return [row_to_application(r) for r in rows]
 
 
+def list_waiting() -> list[Application]:
+    """Applications that wait for the user, the one that has waited longest first."""
+    marks = ",".join("?" * len(WAITING_STATUSES))
+    with db.session() as conn:
+        rows = conn.execute(
+            APPLICATION_SELECT + f" WHERE a.status IN ({marks}) AND a.pending IS NOT NULL ORDER BY a.updated_at, a.id",
+            WAITING_STATUSES,
+        ).fetchall()
+    return [row_to_application(r) for r in rows]
+
+
 def get_application(application_id: int, *, with_events: bool = False) -> Optional[Application]:
     with db.session() as conn:
         row = conn.execute(APPLICATION_SELECT + " WHERE a.id = ?", (application_id,)).fetchone()
@@ -281,6 +294,7 @@ def create_application(
     *,
     model: Optional[str] = None,
     status: str = "queued",
+    origin: str = "user",
 ) -> Application:
     """`model` defaults to the one in Settings."""
     ts = db.now()
@@ -289,8 +303,8 @@ def create_application(
     with db.session() as conn:
         cur = conn.execute(
             "INSERT INTO applications (job_id, track_id, status, mode, dry_run, started_at, updated_at, model, "
-            "stage, stage_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (job_id, track_id, status, mode, int(dry_run), ts, ts, model, stage, stage_ts),
+            "stage, stage_updated_at, origin) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (job_id, track_id, status, mode, int(dry_run), ts, ts, model, stage, stage_ts, origin),
         )
         application_id = cur.lastrowid
     app = get_application(application_id)

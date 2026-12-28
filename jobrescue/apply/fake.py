@@ -156,7 +156,7 @@ class FakeBrowser:
         self.actions.append(("screenshot",))
         Path(path).write_bytes(PNG)
 
-    async def bring_to_front(self) -> None:
+    async def bring_to_front(self, *, for_user: bool = False) -> None:
         self.actions.append(("bring_to_front",))
 
 

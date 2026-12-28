@@ -290,6 +290,96 @@ def test_companies(client, monkeypatch):
     assert client.post("/api/companies", json={"url": "https://x.example"}).status_code == 503
 
 
+def add_company(client, **body):
+    r = client.post("/api/companies", json=body)
+    return r.json() if r.status_code == 200 else (r.status_code, r.json()["detail"])
+
+
+def test_company_links_keep_what_the_system_needs(client):
+    workday = add_company(client, url="https://acme.wd5.myworkdayjobs.com/en-US/careers")
+    assert (workday["ats"], workday["token"], workday["name"]) == ("workday", "acme.wd5.myworkdayjobs.com/careers", "Acme")
+    assert workday["config"] == {"url": "https://acme.wd5.myworkdayjobs.com/en-US/careers"}
+    eightfold = add_company(client, url="https://acme.eightfold.ai/careers?domain=acme.example")
+    assert eightfold["ats"] == "eightfold" and eightfold["config"] == {"domain": "acme.example"}
+    status, message = add_company(client, url="https://example.com/careers")
+    assert status == 422 and "paste the address of the board itself" in message
+    for name in ("Greenhouse", "SmartRecruiters", "Workday", "Oracle Recruiting", "Eightfold", "Gem"):
+        assert name in message
+    assert "Practice" not in message
+
+
+def test_company_by_fields_takes_every_system(client):
+    from jobrescue.sources import ADAPTERS
+
+    special = {
+        "workday": ("acme.wd5.myworkdayjobs.com/careers", {}), "oracle": ("acme.fa.oraclecloud.com/CX_1", {}),
+        "eightfold": ("jobs.acme.example", {"domain": "acme.example"}),
+    }
+    for ats in ADAPTERS:
+        token, config = special.get(ats, ("acme", {"group": "Not theirs to set", "note": "n"}))
+        got = add_company(client, name=f"Acme {ats}", ats=ats, token=token, config=config)
+        assert got["ats"] == ats and "group" not in got["config"], got
+        assert got["token"] == (ats if ats in ("amazon", "atlassian") else token)
+    for ats, token, config in [
+        ("other", "x", {}), ("auto", "x", {}), ("manual", "x", {}), ("lever", "a/b", {}),
+        ("workday", "acme", {}), ("workday", "127.0.0.1/careers", {}), ("oracle", "acme.fa.oraclecloud.com/a/b", {}),
+        ("oracle", "acme.fa.oraclecloud.com/../x", {}), ("eightfold", "jobs.acme.example", {}),
+        ("lever", "x", {"note": "x" * 5000}), ("lever", "x", {"queries": "one text"}), ("lever", "x", "text"),
+    ]:  # fmt: skip
+        assert add_company(client, name="X", ats=ats, token=token, config=config)[0] == 422, (ats, token)
+
+
+def test_the_page_names_the_same_systems():
+    from pathlib import Path
+
+    from jobrescue.sources import ADAPTERS, system_name
+
+    script = Path(config.__file__).with_name("static").joinpath("js", "format.js").read_text("utf-8")
+    listed = script.split("export const SYSTEMS = {")[1].split("};")[0]
+    for ats in ADAPTERS:
+        assert (f"{ats}: '{system_name(ats)}'" in listed) == (ats != "demo"), ats
+
+
+def test_company_config_can_be_edited(client, rematches):
+    from jobrescue import db
+
+    acme = add_company(client, name="Acme", ats="lever", token="acme")
+    with db.session() as conn:
+        conn.execute("UPDATE companies SET config = ?", (db.dumps({"group": "G", "discovered": {"confirmed": False}, "note": "old"}),))
+    url = f"/api/companies/{acme['id']}"
+    got = client.put(url, json={"config": {"queries": ["backend"], "group": "Mine", "discovery": {"next": 3}}}).json()
+    assert got["config"] == {"queries": ["backend"], "group": "G", "discovered": {"confirmed": False}}
+    assert got["enabled"] is True and rematches == []
+    got = client.put(url, json={"enabled": False, "config": {"allow_staff": False}}).json()
+    assert got["enabled"] is False and got["config"]["allow_staff"] is False and rematches == ["rematch"]
+    for body in ({}, {"config": []}, {"config": "x"}, {"config": {"a": "x" * 5000}}, {"config": {"queries": [""]}}):
+        assert client.put(url, json=body).status_code == 422, body
+    broken = client.put(url, content=b'{"config": {"a": NaN}}', headers={"Content-Type": "application/json"})
+    assert broken.status_code == 422
+    assert client.get("/api/companies").json()[0]["config"] == got["config"]
+
+
+def test_companies_show_group_note_discovery_and_error(client):
+    from jobrescue.models import Company
+
+    repo.upsert_company(Company(name="Gone", ats="auto", token="gone", config={"group": "G", "discovery": {"gave_up": True}}))
+    repo.upsert_company(Company(name="Hand", ats="manual", token="hand", config={"group": "G", "note": "custom site"}))
+    gone, hand = client.get("/api/companies").json()
+    assert gone["config"]["discovery"]["gave_up"] is True and "last_error" in gone
+    assert hand["config"] == {"group": "G", "note": "custom site"}
+
+
+def test_switching_many_companies(client):
+    from jobrescue.models import Company
+
+    ids = [repo.upsert_company(Company(name=a, ats=a, token=a)).id for a in ("lever", "auto", "manual", "demo")]
+    r = client.post("/api/companies/enable", json={"ids": [*ids[:2], ids[0], ids[2], ids[3], 999], "enabled": False})
+    assert r.json() == {"changed": 2}
+    assert {c["name"]: c["enabled"] for c in client.get("/api/companies").json()} == {
+        "auto": False, "demo": True, "lever": False, "manual": True}  # fmt: skip
+    assert client.post("/api/companies/enable", json={"ids": ids[:1], "enabled": True}).json() == {"changed": 1}
+
+
 def test_deleting_a_company_removes_its_jobs(client):
     beta = client.post("/api/companies", json={"name": "Beta", "ats": "lever", "token": "beta"}).json()
     plain = add_job(ats="lever", company_token="beta")

@@ -7,11 +7,12 @@ import logging
 import sqlite3
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator
 
 from fastapi import FastAPI
 
-from . import config, db, logsetup, repo, selfcheck, services
+from . import autopilot, config, db, logsetup, repo, selfcheck, services
 from .api import build_router, errors, files
 from .api.deps import seed
 from .api.security import SecurityMiddleware
@@ -51,15 +52,19 @@ def close_interrupted_applications() -> None:
 
 async def periodic_search(tick_seconds: float = _TICK_SECONDS) -> None:
     """Sweep every `search_interval_minutes`. The setting is read on each tick, so a change
-    applies without a restart; 0 means only when the user presses Search."""
+    applies without a restart; 0 means only when the user presses Search, unless autopilot
+    is on, which has an interval of its own then."""
     last = time.monotonic()
     while True:
         await asyncio.sleep(tick_seconds)
         try:
-            minutes = config.get_settings().search_interval_minutes
-            if minutes > 0 and time.monotonic() - last >= minutes * 60:
-                last = time.monotonic()
+            minutes = autopilot.interval_minutes(config.get_settings())
+            now = time.monotonic()
+            if minutes > 0 and now - last >= minutes * 60:
+                last = now
                 await services.start_search()
+            due = datetime.now(timezone.utc) + timedelta(seconds=last + minutes * 60 - now)
+            services.next_search_at = due.strftime("%Y-%m-%dT%H:%M:%SZ") if minutes > 0 else ""
         except Exception:
             log.exception("scheduled search could not start")
 

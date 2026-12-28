@@ -12,7 +12,7 @@ import httpx
 
 from ..matching import parse_pay
 from ..models import Company, JobPosting
-from .base import JobList, as_dict, country_name, get_json, iso_utc, job_items, path_part, text, with_country
+from .base import JobList, as_dict, country_name, get_json, iso_utc, job_items, page_limit, path_part, text, with_country
 from .html import html_to_text
 
 API = "https://api.smartrecruiters.com/v1/companies"
@@ -32,7 +32,7 @@ class SmartRecruitersAdapter:
         country = text(company.config.get("country", "in")).lower()
         params = {"country": country} if country else {}
         offset = 0
-        for _ in range(MAX_PAGES):
+        for _ in range(page_limit(company, MAX_PAGES)):
             data = await get_json(http, url, {**params, "limit": PAGE_SIZE, "offset": offset})
             items = job_items(data, "content")
             for item in items:

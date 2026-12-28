@@ -55,7 +55,7 @@ export function Setup() {
     <${SystemCheck} />
     <section class="limits" aria-labelledby="limits"><h2 id="limits">What this can and can’t do</h2>
       <ul>
-        <li>It searches the public job boards of the companies on your list (Greenhouse, Lever, Ashby and SmartRecruiters), plus any posting you add by link.</li>
+        <li>It searches the public job boards of the companies on your list (12 systems, among them Greenhouse, Lever, Ashby and Workday), plus any posting you add by link.</li>
         <li>It does not search or automate LinkedIn, Naukri or Indeed.</li>
         <li>CAPTCHAs, email codes and consent boxes are handed to you.</li>
         <li>Some sites block automated browsers. When that happens, you apply there yourself.</li>

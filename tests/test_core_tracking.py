@@ -278,7 +278,9 @@ def test_structured_sends_the_override(client, monkeypatch):
 VALUES = {"ntfy_topic": "asha-example-topic", "telegram_bot_token": "123:example-only", "telegram_chat_id": "-100200"}
 
 
-def test_notifications_are_write_only(client):
+def test_notifications_are_write_only(client, monkeypatch):
+    for name in (*VALUES, "ntfy_token"):
+        monkeypatch.delenv(name.upper(), raising=False)
     empty = {"configured": [], "saved": [], "notify_new_matches": False}
     assert client.get("/api/notifications").json() == empty
     r = client.put("/api/notifications", json={"telegram_bot_token": VALUES["telegram_bot_token"]})
@@ -296,27 +298,34 @@ def test_notifications_are_write_only(client):
 
 
 def test_notifications_test_push(client, monkeypatch):
-    import jobrescue
+    from jobrescue import notify
 
+    calls = []
+    answers = [["ntfy"], [], ["ntfy"], RuntimeError("https://api.example/bot123:example-only/sendMessage failed")]
+
+    async def send(title, body, click_url=None):  # the signature of notify.send
+        calls.append(title)
+        answer = answers[len(calls) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(notify, "send", send)
     url = "/api/notifications/test"
-    assert client.post(url).status_code == 409  # nothing set up
+    assert client.post(url).status_code == 409 and not calls  # nothing set up
     client.put("/api/notifications", json={"ntfy_topic": "asha-example-topic"})
-    monkeypatch.delattr(jobrescue, "notify", raising=False)
-    monkeypatch.setitem(sys.modules, "jobrescue.notify", None)  # import fails
+    assert client.post(url).json() == {"ok": True, "delivered": ["ntfy"]}
+    r = client.post(url)  # nothing was delivered
+    assert r.status_code == 502 and "could not be sent through ntfy" in r.json()["detail"]
+    client.put("/api/notifications", json=VALUES)
     r = client.post(url)
-    assert r.status_code == 503 and "not available" in r.json()["detail"]
-
-    sent = []
-    module = types.ModuleType("jobrescue.notify")
-
-    async def send(title, message, **_):
-        sent.append(title)
-        if len(sent) > 1:
-            raise RuntimeError("https://api.example/bot123:example-only/sendMessage failed")
-
-    module.send = send
-    monkeypatch.setitem(sys.modules, "jobrescue.notify", module)
-    monkeypatch.setattr(jobrescue, "notify", module, raising=False)
-    assert client.post(url).json() == {"ok": True} and sent
+    assert r.status_code == 502 and "through Telegram" in r.json()["detail"] and "other one arrived" in r.json()["detail"]
     r = client.post(url)
     assert r.status_code == 502 and "example-only" not in r.text
+
+
+def test_notifications_from_the_environment(client, monkeypatch):
+    monkeypatch.setenv("NTFY_TOPIC", "asha-example-topic")
+    r = client.get("/api/notifications")
+    assert r.json() == {"configured": ["ntfy"], "saved": [], "notify_new_matches": False}
+    assert "asha-example-topic" not in r.text

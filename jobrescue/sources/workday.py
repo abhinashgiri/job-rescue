@@ -19,8 +19,8 @@ import httpx
 from ..matching import parse_pay
 from ..models import Company, JobPosting
 from .base import (
-    JobList, SourceError, as_dict, get_json, host_part, iso_utc, job_items, join_places, number, post_json,
-    remote_from_text, text, with_country,
+    JobList, SourceError, as_dict, get_json, host_part, iso_utc, job_items, join_places, number, page_limit,
+    post_json, remote_from_text, text, with_country,
 )
 from .html import html_to_text
 
@@ -132,11 +132,12 @@ class WorkdayAdapter:
     async def list_jobs(self, company: Company, http: httpx.AsyncClient) -> list[JobPosting]:
         base, public = _site(company)
         facets = as_dict(company.config.get("india_facet"))
+        limit = page_limit(company, MAX_PER_QUERY // PAGE_SIZE) * PAGE_SIZE
         jobs: dict[str, JobPosting] = {}
         truncated = False
         for query in company.config.get("queries") or QUERIES:
             total: Optional[float] = None
-            for offset in range(0, MAX_PER_QUERY, PAGE_SIZE):
+            for offset in range(0, limit, PAGE_SIZE):
                 data = await _search(http, base, facets, text(query), offset)
                 items = job_items(data, "jobPostings", null_ok=True)
                 if total is None:  # only the first page carries the real total
