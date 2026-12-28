@@ -99,6 +99,7 @@ export function createApi(fetchImpl = (...args) => globalThis.fetch(...args)) {
     jobs: (query) => get('/jobs', query),
     job: (id) => get(`/jobs/${id}`),
     setJobState: (id, state) => post(`/jobs/${id}/state`, { user_state: state }),
+    setJobTrack: (id, trackId) => put(`/jobs/${id}/track`, { track_id: trackId }),
     scoreJob: (id) => post(`/jobs/${id}/score`),
     addJobUrl: (url, trackId) => post('/jobs/add-url', trackId ? { url, track_id: trackId } : { url }),
     apply: (id, body) => post(`/jobs/${id}/apply`, body),

@@ -5,7 +5,7 @@ import re
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from .. import db, repo
+from .. import db, events, repo
 from ..models import Ats, Company
 from ..services import ServiceUnavailable
 
@@ -84,8 +84,21 @@ def update_company(company_id: int, body: EnabledIn) -> Company:
 
 @router.delete("/{company_id}")
 def delete_company(company_id: int) -> dict[str, bool]:
+    """Also drops the company's jobs; ones with an application are kept, marked closed."""
     with db.session() as conn:
-        deleted = conn.execute("DELETE FROM companies WHERE id = ?", (company_id,)).rowcount
-    if not deleted:
-        raise HTTPException(404, "Company not found.")
+        row = conn.execute("SELECT ats, token FROM companies WHERE id = ?", (company_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Company not found.")
+        board = (row["ats"], row["token"])
+        conn.execute("DELETE FROM companies WHERE id = ?", (company_id,))
+        changed = conn.execute(
+            "DELETE FROM jobs WHERE ats = ? AND company_token = ? "
+            "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)",
+            board,
+        ).rowcount
+        changed += conn.execute(
+            "UPDATE jobs SET closed_at = ? WHERE ats = ? AND company_token = ? AND closed_at = ''", (db.now(), *board)
+        ).rowcount
+    if changed:
+        events.publish_threadsafe("jobs", {"changed": changed})
     return {"ok": True}

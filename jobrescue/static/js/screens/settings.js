@@ -20,7 +20,7 @@ function Form({ saved }) {
   const put = (key) => (value) => draft.set({ [key]: value });
   async function save() {
     const sent = draft.current();
-    const { api_key_set, ...patch } = sent;
+    const { api_key_set, credential_source, ...patch } = sent;
     if (!patch.model.trim()) throw new Error('Enter a model name.');
     const next = await api.saveSettings({ ...patch, model: patch.model.trim() });
     draft.clear(sent);
@@ -30,7 +30,7 @@ function Form({ saved }) {
   return html`<form onSubmit=${(e) => e.preventDefault()}>
     <fieldset class="group"><legend>Sending applications</legend>
       <div class=${`drybox ${s.dry_run ? 'on' : ''}`}><${Check} kind="switch" label="Dry run" checked=${s.dry_run} onChange=${put('dry_run')}
-        hint="Claude opens the real site and fills the form, but never submits it, whatever you choose below. It may still create an account on the site to reach the form. Turn this off when you are ready to send real applications." /></div>
+        hint="Holds back only the final submit, whatever you choose below. Earlier steps still reach the site: uploads, “Save and continue”, and an account if you agree to one." /></div>
       <${Mode} name="apply_mode" value="review" current=${s.apply_mode} onChange=${put('apply_mode')} title="Review">Claude stops before the final submit. You read every answer and a screenshot, then submit or stop. Recommended.<//>
       <${Mode} name="apply_mode" value="auto" current=${s.apply_mode} onChange=${put('apply_mode')} title="Auto">Claude submits without showing you the finished form. Mistakes go to the employer and can’t be taken back. It still stops for questions, consent boxes and CAPTCHAs.<//>
       ${s.apply_mode === 'auto' && !s.dry_run && html`<p class="note bad" role="status">With these settings, pressing Apply sends a real application without a last check from you.</p>`}</fieldset>
@@ -51,6 +51,6 @@ export function Settings() {
   const { settings, settingsLoad, health } = useApp();
   return html`<div class="page narrow"><${PageHead} title="Settings" />
     <${Loaded} from=${settingsLoad}>${() => html`<${Form} saved=${settings} />`}<//>
-    <section class="group"><h2>Claude API key</h2><${KeyPanel} /></section>
+    <section class="group"><h2>Claude credentials</h2><${KeyPanel} /></section>
     ${health && html`<p class="muted usage">Job Rescue ${health.version}. Your data is in ${health.data_dir}</p>`}</div>`;
 }

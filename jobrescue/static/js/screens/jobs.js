@@ -10,6 +10,8 @@ import { trackReady } from '../state.js';
 
 const VIEWS = [['matches', 'Matches'], ['saved', 'Saved'], ['applied', 'Applied'], ['filtered', 'Filtered out'], ['hidden', 'Hidden'], ['all', 'All']];
 const PAGE = 50;
+// Notes the server uses to mark a role the user set by hand; shown by the role selector instead.
+const PINS = ['role chosen by you', 'added by hand'];
 const EMPTY = {
   matches: ['No matches yet', 'Press Search now to read the job boards on your list. If a search has finished, look under Filtered out to see what your filters removed.'],
   saved: ['Nothing saved', 'Open a job and press Save to keep it here.'],
@@ -90,7 +92,7 @@ function ApplyPanel({ job, tracks, trackId, onClose }) {
       const blocked = !track ? 'Choose a role above first, so Claude knows which resume to use.'
         : !trackReady(track) ? 'This role has no resume yet.' : '';
       return html`<p class=${`mode ${mode.key}`}><strong>${mode.title}</strong>: ${mode.text}</p>
-        <p>${track && trackReady(track) ? `Claude opens a browser window and uses the resume “${track.resume_filename}”. ` : ''}If the site requires an account, Claude creates one with your profile email.${mode.key === 'dry' ? ' That account is real, even in a dry run.' : ''}</p>
+        <p>${track && trackReady(track) ? `Claude opens a browser window and uses the resume “${track.resume_filename}”. ` : ''}${job.ats === 'demo' ? 'Accounts on the practice board are pretend ones.' : mode.key === 'dry' ? 'If the site requires an account, Claude asks you before creating a real one.' : 'If the site requires an account, Claude creates one with your profile email.'}</p>
         ${job.application_id && html`<p class="note">You already have an application for this job. Applying again starts a new one.</p>`}
         ${health && !health.playwright_ready && html`<div class="note"><p>The browser is not installed yet. Run this once in a terminal:</p><${Command} text="python -m playwright install chromium" /></div>`}
         ${blocked && html`<p class="note bad">${blocked} <a href="#/tracks">Open Roles and resumes</a></p>`}
@@ -106,21 +108,30 @@ function ApplyPanel({ job, tracks, trackId, onClose }) {
 const Bullets = ({ title, items }) => (items?.length ? html`<div><h4>${title}</h4><ul>${items.map((x, i) => html`<li key=${i}>${x}</li>`)}</ul></div>` : null);
 
 function JobDetail({ id, tracks, onChanged, back }) {
-  const { api } = useApp();
+  const { api, toast } = useApp();
   const load = useLoad(() => api.job(id), [id], { topics: ['jobs', 'application'] });
   const [applying, setApplying] = useState(false);
-  const [chosen, setChosen] = useState(null);
+  const [moving, setMoving] = useState(false);
   const head = useRef(null);
   const trackField = useUid('track');
   const loaded = Boolean(load.data);
+  async function setRole(value) {
+    setMoving(true);
+    try {
+      load.setData(await api.setJobTrack(id, value ? Number(value) : null));
+      onChanged();
+    } catch (error) { toast(error.message, 'error'); }
+    setMoving(false);
+  }
   // On a narrow window the list is replaced by this panel, so move focus into it.
   useEffect(() => { if (loaded && globalThis.matchMedia?.('(max-width: 1099px)').matches) head.current?.focus(); }, [loaded]);
 
   return html`<article class="detail" aria-label="Job">
     <a class="back" href=${back}>Back to the list</a>
     <${Loaded} from=${load}>${(job) => {
-      const trackId = chosen ?? job.track_id ?? (tracks.length === 1 ? tracks[0].id : '');
-      const track = tracks.find((t) => t.id === Number(trackId));
+      const trackId = job.track_id ?? '';
+      const pinned = job.track_id && job.filter_notes.some((note) => PINS.includes(note));
+      const notes = job.filter_notes.filter((note) => !PINS.includes(note));
       const setState = (state) => async () => { load.setData(await api.setJobState(job.id, state)); onChanged(); };
       const active = isActive(job.application_status);
       return html`
@@ -132,12 +143,13 @@ function JobDetail({ id, tracks, onChanged, back }) {
         <dt>Posted</dt><dd>${formatAgo(job.posted_at) || 'Date not listed'}</dd>
         <dt>Posting</dt><dd>${safeUrl(job.url) ? html`<${SafeLink} href=${job.url}>View on ${hostOf(job.url)}<//>` : 'No web address'}${job.ats === 'demo' ? ' (practice board, not a real employer)' : job.ats !== 'other' ? ` (${systemName(job.ats)})` : ''}</dd>
       </dl>
-      ${job.closed_at && html`<p class="note bad">This job was gone from the company’s board ${formatAgo(job.closed_at)}. It has probably closed.</p>`}
-      <div class="resumepick"><label for=${trackField}>Resume to use</label>
-        <select id=${trackField} value=${trackId} onChange=${(e) => setChosen(e.target.value)}>
-          ${trackId === '' && html`<option value="" selected>Choose a role</option>`}
+      ${job.closed_at && html`<p class="note bad">Closed ${formatAgo(job.closed_at)}: this job left the company’s board, or you removed the company from your list.</p>`}
+      <div class="resumepick"><label for=${trackField}>Role for this job (sets which resume is used)</label>
+        <select id=${trackField} value=${trackId} disabled=${moving || !tracks.length} aria-describedby=${`${trackField}-hint`} onChange=${(e) => setRole(e.target.value)}>
+          ${(trackId === '' || pinned) && html`<option value="" selected=${trackId === ''}>${trackId === '' ? 'Choose a role' : 'Match automatically'}</option>`}
           ${tracks.map((t) => html`<option key=${t.id} value=${t.id} selected=${t.id === Number(trackId)}>${t.name}${trackReady(t) ? ` (${t.resume_filename})` : ' (no resume)'}</option>`)}
-        </select>${!tracks.length && html`<a href="#/tracks">Add a role first</a>`}</div>
+        </select>${!tracks.length && html`<a href="#/tracks">Add a role first</a>`}
+        <p class="hint" id=${`${trackField}-hint`}>${pinned ? 'You chose this role. Searches will not change it.' : trackId === '' ? 'The title matches none of your roles.' : 'Matched from the job title. Change it to use another resume.'}</p></div>
       ${applying && !active ? html`<${ApplyPanel} job=${job} tracks=${tracks} trackId=${trackId} onClose=${() => setApplying(false)} />` : html`
       <div class="row main">
         ${active
@@ -150,12 +162,12 @@ function JobDetail({ id, tracks, onChanged, back }) {
         ${job.application_id && !active && html`<a href=${`#/applications/${job.application_id}`}>Last application: ${statusInfo(job.application_status).label}</a>`}
       </div>`}
       ${!job.passed_filters && job.filter_reasons.length > 0 && html`<section class="note bad"><${Bullets} title="Why it was filtered out" items=${job.filter_reasons} /></section>`}
-      ${job.filter_notes.length > 0 && html`<section class="note"><${Bullets} title="Worth checking" items=${job.filter_notes} /></section>`}
+      ${notes.length > 0 && html`<section class="note"><${Bullets} title="Worth checking" items=${notes} /></section>`}
       <section class="fit"><div class="fithead"><h3>Fit</h3><${Score} fit=${job.fit} />
         <${ActionButton} kind="small" disabled=${!job.track_id} busyText="Scoring…" onAct=${async () => { load.setData(await api.scoreJob(job.id)); onChanged(); }}>${job.fit ? 'Score again' : 'Score fit'}<//></div>
         ${job.fit ? html`<p>${job.fit.summary}</p><div class="twocol"><${Bullets} title="Strengths" items=${job.fit.strengths} /><${Bullets} title="Gaps" items=${job.fit.gaps} /></div>`
           : html`<p class="muted">${job.track_id ? 'Claude can compare this job with your resume and list strengths and gaps.'
-            : 'This job’s title matches none of your roles, so there is no resume to score it against.'}</p>`}</section>
+            : 'Choose a role above, and Claude can compare this job with its resume.'}</p>`}</section>
       <section><h3>Job description</h3><div class="description">${job.description_text || 'The posting has no description text. Open it to read more.'}</div></section>`;
     }}<//></article>`;
 }

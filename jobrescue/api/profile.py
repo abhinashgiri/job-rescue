@@ -43,7 +43,7 @@ def put_profile(profile: Profile) -> Profile:
 async def from_resume(body: FromResumeIn) -> Profile:
     text = require_track(body.track_id).resume_text.strip()
     if not text:
-        raise HTTPException(422, "This track has no readable resume. Upload one with selectable text.")
+        raise HTTPException(422, "This role has no readable resume. Upload one with selectable text.")
     # Keep the text from closing its own tag.
     text = text[:_MAX_RESUME_CHARS].replace("<resume", "< resume").replace("</resume", "< /resume")
     draft = await llm.structured(system=_SYSTEM, user=f"<resume>\n{text}\n</resume>", schema=Profile)

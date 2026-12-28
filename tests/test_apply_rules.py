@@ -95,6 +95,44 @@ def test_tool_schemas_are_strict():
     assert "password" not in json.dumps([t["input_schema"] for t in tools.TOOLS if t["name"] == "fill"]).lower()
 
 
+ALLOWED_KEYWORDS = {"type", "enum", "description", "properties", "required", "additionalProperties", "items", "anyOf"}
+
+
+def walk_schema(schema):
+    assert set(schema) <= ALLOWED_KEYWORDS, schema
+    if schema.get("type") == "object":
+        assert schema["additionalProperties"] is False and schema["required"] == list(schema["properties"])
+    # A nullable enum has to be an anyOf in a strict schema.
+    assert not ("enum" in schema and (isinstance(schema["type"], list) or None in schema["enum"])), schema
+    for part in (*schema.get("properties", {}).values(), *schema.get("anyOf", ()), *([schema["items"]] if "items" in schema else ())):
+        walk_schema(part)
+
+
+@pytest.mark.parametrize("tool", tools.TOOLS, ids=lambda t: t["name"])
+def test_schemas_use_only_what_strict_mode_supports(tool):
+    assert tool["strict"] is True and tool["input_schema"]["type"] == "object"
+    walk_schema(tool["input_schema"])
+
+
+@pytest.mark.parametrize("name,args,ok", [
+    ("click", {"ref": "e1", "intent": "other", "source": None}, True),
+    ("click", {"ref": "e1", "intent": "other", "source": "user"}, True),
+    ("click", {"ref": "e1", "intent": "other", "source": "guess"}, False),
+    ("click", {"ref": "e1", "intent": "other", "source": 3}, False),
+    ("click", {"ref": "e1", "intent": "other"}, False),
+    ("wait", {"seconds": 1}, True), ("wait", {"seconds": True}, False),
+    ("ask_user", {"question": "q", "options": ["a"], "field_label": "", "sensitive": False, "remember_hint": None}, True),
+    ("ask_user", {"question": "q", "options": ["a"], "field_label": "", "sensitive": False, "remember_hint": "h"}, True),
+    ("ask_user", {"question": "q", "options": [1], "field_label": "", "sensitive": False, "remember_hint": None}, False),
+])
+def test_argument_validation(name, args, ok):
+    if ok:
+        tools.ToolExecutor._validate(None, name, args)
+    else:
+        with pytest.raises(tools.ToolError):
+            tools.ToolExecutor._validate(None, name, args)
+
+
 def test_generated_passwords():
     seen = {secrets_tool.generate_password() for _ in range(50)}
     assert len(seen) == 50

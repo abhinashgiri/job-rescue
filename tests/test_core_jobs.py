@@ -1,9 +1,11 @@
 """Search, jobs, applications, answers, accounts, demo submissions."""
 
+import sys
+
 import httpx
 import pytest
 
-from jobrescue import config, db, repo
+from jobrescue import config, db, repo, search
 from jobrescue.llm import LLMError
 from jobrescue.models import Filters, PendingRequest
 from test_core_support import FAKE_KEY, add_job, client, manager, rematches, runner  # noqa: F401
@@ -117,6 +119,20 @@ def test_add_url(client, runner, track_id):
         runner.error = error
         r = client.post("/api/jobs/add-url", json={"url": "https://x.example/1"})
         assert r.status_code == status and r.json()["detail"] != "'title'"
+
+
+def test_set_track(client, track_id, monkeypatch):
+    monkeypatch.setitem(sys.modules, "jobrescue.search", search)  # the real one, not the stub
+    job = add_job(title="Gardener", passed_filters=0)
+    r = client.put(f"/api/jobs/{job}/track", json={"track_id": track_id})
+    assert r.status_code == 200 and r.json()["track_id"] == track_id and r.json()["track_name"] == "Backend"
+    assert r.json()["passed_filters"] is True
+    r = client.put(f"/api/jobs/{job}/track", json={"track_id": None})
+    assert r.json()["track_id"] is None and r.json()["passed_filters"] is False
+    assert client.put(f"/api/jobs/{job}/track", json={}).status_code == 422  # missing is not null
+    r = client.put(f"/api/jobs/{job}/track", json={"track_id": 99})
+    assert r.status_code == 422 and r.json()["detail"] == "That role does not exist."
+    assert client.put("/api/jobs/99/track", json={"track_id": track_id}).status_code == 404
 
 
 # --- applying -----------------------------------------------------------------

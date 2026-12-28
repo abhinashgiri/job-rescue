@@ -3,7 +3,7 @@ import { render, Component } from './vendor/preact-htm.js';
 import { html, AppContext, useApp, useLoad, useEffect, useRef, useState, useMemo } from './js/ui.js';
 import { createApi } from './js/api.js';
 import { createHub, connectEvents, parseRoute, setupProgress } from './js/state.js';
-import { isActive, isYourTurn, statusInfo } from './js/format.js';
+import { DRY_RUN_TEXT, isActive, isYourTurn, statusInfo } from './js/format.js';
 import { Setup } from './js/screens/setup.js';
 import { Profile } from './js/screens/profile.js';
 import { Tracks } from './js/screens/tracks.js';
@@ -99,7 +99,7 @@ function Shell({ route, online, toasts, dismiss }) {
   const Screen = screen?.[2];
   return html`<a class="skip" href="#main" onClick=${(e) => { e.preventDefault(); main.current?.focus(); }}>Skip to content</a>
     <header class="top"><a class="brand" href="#/jobs"><img src="/icon.svg" alt="" width="28" height="28" />Job Rescue</a>
-      ${app.settings?.dry_run && html`<a class="dryrun" href="#/settings" title="Forms are filled but never submitted. Change this in Settings.">DRY RUN</a>`}
+      ${app.settings?.dry_run && html`<a class="dryrun" href="#/settings" title=${`Dry run: ${DRY_RUN_TEXT} Change this in Settings.`}>DRY RUN</a>`}
     </header>
     <nav class="side" aria-label="Main">${SCREENS.map(([key, label]) => html`<a key=${key} href=${`#/${key}`} aria-current=${route.screen === key ? 'page' : null}>
       <span>${label}</span>${key === 'applications' && waiting > 0 && html`<span class="badge">${waiting}<span class="sr"> waiting for you</span></span>`}</a>`)}</nav>

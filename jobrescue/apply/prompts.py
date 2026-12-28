@@ -53,7 +53,7 @@ def describe_mode(application: Application) -> str:
     if application.dry_run:
         return (
             "Dry run. Fill in the whole form as if it were real and call ready_to_submit at the end. The app will stop "
-            "there and send nothing."
+            "there without pressing the button. If the site needs a new account, fill_secret asks the person first."
         )
     if application.mode == "auto":
         return "Automatic. When you call ready_to_submit, the app presses the button without asking the person first."

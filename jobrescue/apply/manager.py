@@ -8,6 +8,7 @@ from typing import Callable, Optional
 
 from .. import config, db, repo
 from ..models import ACTIVE_STATUSES, PendingRequest
+from . import runlog
 from .agent import AnthropicModelClient, ApplyAgent, ModelClient, RunResult
 from .browser import BrowserError, BrowserSession, PlaywrightSession
 from .tools import UserReply
@@ -117,13 +118,13 @@ class ApplyManager:
         track = repo.get_track(track_id if track_id is not None else job.track_id)
         if track is None:
             if track_id is not None:
-                raise ApplyError("That track was not found.", 404)
+                raise ApplyError("That role was not found.", 404)
             tracks = [t for t in repo.list_tracks() if t.has_resume]
             if len(tracks) != 1:
-                raise ApplyError("Choose which track's resume to use for this job.", 400)
+                raise ApplyError("Choose which role's resume to use for this job.", 400)
             track = tracks[0]
         if not track.has_resume:
-            raise ApplyError(f'Upload a resume to the "{track.name}" track first.', 400)
+            raise ApplyError(f'Upload a resume to the "{track.name}" role first.', 400)
         settings = config.get_settings()
         app = repo.create_application(job_id, track.id, mode or settings.apply_mode, settings.dry_run)
         run = self._runs[app.id] = _Run(app.id)
@@ -203,6 +204,8 @@ class ApplyManager:
                 result = await self._apply(run)
         except asyncio.CancelledError:
             result = self._cancelled(run)
+        except Exception as exc:  # noqa: BLE001 - never leave an application stuck as running
+            result = self._unexpected(run, exc)
         self._finish(run, result)
 
     def _cancelled(self, run: _Run) -> RunResult:
@@ -219,6 +222,16 @@ class ApplyManager:
         run.set_status(
             result.status, summary=result.summary, error=result.error, pending=None, finished_at=db.now()
         )
+
+    @staticmethod
+    def _unexpected(run: _Run, exc: Exception) -> RunResult:
+        # Type only in the terminal: the text of an exception could repeat something typed into a page.
+        log.error("Application %s stopped: %s", run.id, type(exc).__name__)
+        executor = run.agent.executor if run.agent else None
+        details = runlog.unexpected(run.id, exc, executor.redact if executor else None)
+        warning = executor.unconfirmed_submit() if executor else ""
+        message = f"Something went wrong in the app ({type(exc).__name__})."
+        return RunResult("failed", error=" ".join(p for p in (message, warning, details) if p))
 
     async def _apply(self, run: _Run) -> RunResult:
         run.set_status("running")
@@ -245,10 +258,8 @@ class ApplyManager:
             return await run.agent.run()
         except BrowserError as exc:
             return RunResult("failed", error=str(exc))
-        except Exception as exc:  # noqa: BLE001 - never leave an application stuck as running
-            # Type only: the text of an exception could repeat something typed into a page.
-            log.error("Application %s stopped: %s", run.id, type(exc).__name__)
-            return RunResult("failed", error=f"Something went wrong in the app ({type(exc).__name__}).")
+        except Exception as exc:  # noqa: BLE001 - a bug must end the run, not hang it
+            return self._unexpected(run, exc)
         finally:
             for thing in (browser, model):
                 if thing is not None:

@@ -9,6 +9,7 @@ import json
 import re
 import socket
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import urljoin, urlsplit
@@ -25,7 +26,9 @@ from .sources.html import html_to_text, page_info
 
 SEED_FILE = Path(__file__).parent / "sources" / "seed_companies.json"
 DEMO_COMPANY = Company(name="Practice Board (demo)", ats="demo", token="practice", source="demo")
-ADDED_BY_HAND = "added by hand"
+# Notes that pin a job to the role the user gave it; matching leaves that role alone.
+ADDED_BY_HAND = "added by hand"  # added by link for a role: the filters are skipped too
+ROLE_CHOSEN = "role chosen by you"  # role changed on the job: the filters still apply
 
 MAX_FETCHES = 4
 MAX_SCORERS = 3
@@ -34,6 +37,7 @@ MAX_DETAILS = 30  # per sweep, for boards whose listing has no descriptions
 NOT_FOUND_LIMIT = 3
 MAX_PAGE_BYTES = 3_000_000
 _NOT_FOUND_KEY = "source_not_found"
+_match_lock = threading.Lock()  # a rematch must not overwrite a role chosen while it runs
 
 
 class SearchError(ValueError):
@@ -133,6 +137,8 @@ def _store_listing(company: Company, postings: list[JobPosting]) -> tuple[int, i
     ts = db.now()
     seen = {p.external_id for p in postings}
     with db.session() as conn:
+        if not conn.execute("SELECT 1 FROM companies WHERE ats = ? AND token = ?", (company.ats, company.token)).fetchone():
+            return 0, 0  # the user removed the company while its board was being read
         new = sum(_upsert_job(conn, p, ts) for p in postings)
         closed: list[int] = []
         if not getattr(postings, "truncated", False):
@@ -163,10 +169,37 @@ def _open_jobs(extra: str = "", params: Iterable[Any] = ()) -> list[Job]:
 
 def rematch_all() -> int:
     """Re-run track assignment and filters over every open job; returns how many changed."""
-    changed = _rematch(_open_jobs())
+    with _match_lock:
+        changed = _rematch(_open_jobs())
     if changed:
         events.publish_threadsafe("jobs", {"changed": changed})
     return changed
+
+
+def set_job_track(job_id: int, track_id: Optional[int]) -> None:
+    """Pin a job to a track the user chose, or (None) go back to automatic matching."""
+    with _match_lock:
+        job = repo.get_job(job_id)
+        if job is None:
+            raise SearchError("That job no longer exists.")
+        if track_id is None:
+            notes = [n for n in job.filter_notes if n not in (ADDED_BY_HAND, ROLE_CHOSEN)]
+        elif repo.get_track(track_id) is None:
+            raise SearchError("That role no longer exists.")
+        else:
+            notes = [ADDED_BY_HAND if ADDED_BY_HAND in job.filter_notes else ROLE_CHOSEN]
+        with db.session() as conn:
+            conn.execute(
+                "UPDATE jobs SET track_id = ?, filter_notes = ? WHERE id = ?", (track_id, db.dumps(notes), job_id)
+            )
+        _rematch([job for job in [repo.get_job(job_id)] if job])
+        with db.session() as conn:  # also for a closed job, which _rematch leaves alone here
+            conn.execute(f"{_CLEAR_STALE_FIT} AND id = ?", (job_id,))
+    events.publish_threadsafe("jobs", {"changed": 1})
+
+
+# A fit belongs to the track it was scored against (also after a track was deleted).
+_CLEAR_STALE_FIT = "UPDATE jobs SET fit = NULL, fit_track_id = NULL WHERE fit IS NOT NULL AND fit_track_id IS NOT track_id"
 
 
 def _rematch(jobs: list[Job]) -> int:
@@ -174,8 +207,12 @@ def _rematch(jobs: list[Job]) -> int:
     updates = []
     for job in jobs:
         if job.track_id is not None and ADDED_BY_HAND in job.filter_notes:
-            continue  # the user put this one on that track themselves
-        track_id, result = matching.match_job(job, tracks, filters, profile)
+            continue  # the user added this one for that track themselves
+        if job.track_id is not None and ROLE_CHOSEN in job.filter_notes:
+            track_id, result = job.track_id, matching.apply_filters(job, filters, profile)
+            result.notes.insert(0, ROLE_CHOSEN)
+        else:
+            track_id, result = matching.match_job(job, tracks, filters, profile)
         new = (track_id, int(result.passed), db.dumps(result.reasons), db.dumps(result.notes))
         old = (job.track_id, int(job.passed_filters), db.dumps(job.filter_reasons), db.dumps(job.filter_notes))
         if new != old:
@@ -184,11 +221,7 @@ def _rematch(jobs: list[Job]) -> int:
         conn.executemany(
             "UPDATE jobs SET track_id = ?, passed_filters = ?, filter_reasons = ?, filter_notes = ? WHERE id = ?", updates
         )
-        # A fit belongs to the track it was scored against (also after a track was deleted).
-        conn.execute(
-            "UPDATE jobs SET fit = NULL, fit_track_id = NULL "
-            "WHERE closed_at = '' AND fit IS NOT NULL AND fit_track_id IS NOT track_id"
-        )
+        conn.execute(f"{_CLEAR_STALE_FIT} AND closed_at = ''")
     return len(updates)
 
 
@@ -431,9 +464,9 @@ class SearchRunner:
             raise SearchError("That job no longer exists.")
         track = repo.get_track(job.track_id)
         if track is None:
-            raise SearchError("This job is not on any of your role tracks, so there is no resume to compare it with.")
+            raise SearchError("This job has no role yet, so there is no resume to compare it with. Choose a role for it first.")
         if not track.resume_text.strip():
-            raise SearchError(f'Add a resume to the "{track.name}" track first.')
+            raise SearchError(f'Add a resume to the role "{track.name}" first.')
         if not job.description_text and hasattr(ADAPTERS.get(job.ats), "fill_details"):
             async with _http_client() as http:
                 try:
@@ -456,7 +489,7 @@ class SearchRunner:
             url = "https://" + url
         await _check_public(url)
         if track_id is not None and repo.get_track(track_id) is None:
-            raise SearchError("That role track no longer exists.")
+            raise SearchError("That role no longer exists.")
         async with _http_client() as http:
             posting = await self._from_board(url, http)
             if posting is None:
@@ -516,4 +549,8 @@ def _save_details(job_id: int, posting: JobPosting) -> None:
 
 def _save_fit(job_id: int, fit: FitScore, track_id: Optional[int]) -> None:
     with db.session() as conn:
-        conn.execute("UPDATE jobs SET fit = ?, fit_track_id = ? WHERE id = ?", (db.dumps(fit.model_dump()), track_id, job_id))
+        # Dropped when the user moved the job to another role while Claude was scoring it.
+        conn.execute(
+            "UPDATE jobs SET fit = ?, fit_track_id = ? WHERE id = ? AND track_id IS ?",
+            (db.dumps(fit.model_dump()), track_id, job_id, track_id),
+        )

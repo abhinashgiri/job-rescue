@@ -198,7 +198,7 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 
 | Method & path | Body -> Response |
 |---|---|
-| GET `/api/health` | -> `{ok, version, data_dir, api_key_set, has_profile, tracks, playwright_ready}` |
+| GET `/api/health` | -> `{ok, version, data_dir, api_key_set, credential_source, has_profile, tracks, playwright_ready}` |
 | GET `/api/settings` | -> `Settings` |
 | PUT `/api/settings` | partial `Settings` -> `Settings` |
 | PUT `/api/settings/api-key` | `{api_key}` -> `{api_key_set: true}` (stored in secret store) |
@@ -216,12 +216,13 @@ All JSON, all under `/api`. Errors: `{"detail": "..."}` with a 4xx/5xx status.
 | GET `/api/companies` | -> `[Company]` |
 | POST `/api/companies` | `{url}` or `{name, ats, token}` -> `Company` |
 | PUT `/api/companies/{id}` | `{enabled}` -> `Company` |
-| DELETE `/api/companies/{id}` | -> `{ok}` |
+| DELETE `/api/companies/{id}` | -> `{ok}` (also removes its jobs; ones with an application stay, marked closed) |
 | POST `/api/search/run` | -> `SearchStatus` (starts a background sweep; 409 if running) |
 | GET `/api/search/status` | -> `SearchStatus` |
 | GET `/api/jobs` | query `view=matches|filtered|saved|hidden|applied|all`, `track_id`, `q`, `min_score`, `limit`, `offset` -> `{items: [Job], total}` (no `description_text` in list items) |
 | GET `/api/jobs/{id}` | -> `Job` (full) |
 | POST `/api/jobs/{id}/state` | `{user_state}` -> `Job` |
+| PUT `/api/jobs/{id}/track` | `{track_id}` (null = match automatically) -> `Job`; a chosen track survives rematching, filters still apply |
 | POST `/api/jobs/{id}/score` | -> `Job` (with fit) |
 | POST `/api/jobs/add-url` | `{url, track_id?}` -> `Job` |
 | POST `/api/jobs/{id}/apply` | `{track_id?, mode?}` -> `Application` |

@@ -7,10 +7,11 @@ from typing import Any, Optional, Protocol
 
 from .. import llm, repo
 from ..models import Application, Job, Profile, Track
+from . import runlog
 from .browser import BrowserError, BrowserSession
 from .prompts import first_message, relevant_answers, system_blocks
 from .sites import host_of
-from .tools import TOOLS, RunEnded, ToolExecutor, UserChannel
+from .tools import TOOLS, RunEnded, ToolExecutor, UserChannel, is_known_tool
 
 MAX_TOKENS = 16_000
 STEPS_WARNING = 5
@@ -107,17 +108,21 @@ class ApplyAgent:
         except BrowserError as exc:
             return self._failed(str(exc))
         except llm.LLMError as exc:
-            return self._failed(exc.user_message)
+            if not exc.detail:
+                return self._failed(exc.user_message)
+            runlog.info(self.application.id, self._safe(f"model call failed: {exc.user_message} {exc.detail}"))
+            return self._failed(exc.user_message, runlog.see_log() if runlog.attach() else "")
         except Exception as exc:  # noqa: BLE001 - a bug must end the run, not hang it
-            return self._failed(f"Something went wrong in the app ({type(exc).__name__}).")
+            details = runlog.unexpected(self.application.id, exc, self.executor.redact)
+            return self._failed(f"Something went wrong in the app ({type(exc).__name__}).", details)
         return self._failed("The run ended unexpectedly.")
 
     def _safe(self, text: str) -> str:
         return self.executor.redact(text)
 
-    def _failed(self, message: str) -> RunResult:
+    def _failed(self, message: str, details: str = "") -> RunResult:
         warning = self.executor.unconfirmed_submit()
-        return RunResult("failed", "", self._safe(" ".join(p for p in (message, warning) if p)))
+        return RunResult("failed", "", self._safe(" ".join(p for p in (message, warning, details) if p)))
 
     async def _loop(self) -> None:
         page = await self.executor.open_job()
@@ -169,12 +174,17 @@ class ApplyAgent:
             raise llm.explain(exc) from None
         self._steps += 1
         usage = response.usage
-        self._tokens_in += (
-            _count(usage, "input_tokens")
-            + _count(usage, "cache_read_input_tokens")
-            + _count(usage, "cache_creation_input_tokens")
+        fresh, read, written, out = (
+            _count(usage, name)
+            for name in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
         )
-        self._tokens_out += _count(usage, "output_tokens")
+        self._tokens_in += fresh + read + written
+        self._tokens_out += out
+        runlog.info(
+            self.application.id,
+            f"model turn {self._steps}: {response.stop_reason}, tokens in {fresh}, cache read {read}, "
+            f"cache write {written}, out {out}",
+        )
         repo.update_application(
             self.application.id, steps=self._steps, input_tokens=self._tokens_in, output_tokens=self._tokens_out
         )
@@ -184,7 +194,13 @@ class ApplyAgent:
         """Run a turn's calls in order; every result goes back in one user message."""
         results: list[dict[str, Any]] = []
         for call in calls:
-            outcome = await self.executor.execute(call.name, call.input)
+            name = call.name if is_known_tool(call.name) else "(unknown tool)"
+            try:
+                outcome = await self.executor.execute(call.name, call.input)
+            except RunEnded as end:
+                runlog.info(self.application.id, f"tool {name}: ok, ended the run as {end.status}")
+                raise
+            runlog.info(self.application.id, f"tool {name}: {'refused' if outcome.is_error else 'ok'}")
             result = {"type": "tool_result", "tool_use_id": call.id, "content": outcome.content}
             if outcome.is_error:
                 result["is_error"] = True

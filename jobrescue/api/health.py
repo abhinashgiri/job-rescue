@@ -39,11 +39,13 @@ def playwright_ready() -> bool:
 
 @router.get("/health")
 def health() -> dict[str, Any]:
+    source = config.credential_source()
     return {
         "ok": True,
         "version": config.VERSION,
         "data_dir": str(config.data_dir()),
-        "api_key_set": config.has_api_key(),
+        "api_key_set": bool(source),
+        "credential_source": source,
         "has_profile": config.get_profile().is_minimal(),
         "tracks": len(repo.list_tracks()),
         "playwright_ready": playwright_ready(),

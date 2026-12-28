@@ -10,7 +10,7 @@ from typing import Iterable, Optional, Union
 from .models import FilterResult, Filters, Job, JobPosting, PayRange, Profile, Track
 
 AnyJob = Union[JobPosting, Job]
-NO_TRACK_REASON = "no role track matches this title"
+NO_TRACK_REASON = "no role matches this title"
 
 # ----------------------------------------------------------------------------
 # Words

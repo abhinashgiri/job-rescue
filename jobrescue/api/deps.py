@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 def require_track(track_id: int) -> Track:
     track = repo.get_track(track_id)
     if track is None:
-        raise HTTPException(404, "Track not found.")
+        raise HTTPException(404, "Role not found.")
     return track
 
 

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 
 import pytest
 
@@ -8,7 +9,7 @@ from test_apply_helpers import (
     E, FINISH, READY, URL, ask, click, ended, fill_calls, form_page, make, result_texts, seed, until,
 )
 from jobrescue import config, db, repo
-from jobrescue.apply import secrets_tool
+from jobrescue.apply import runlog, secrets_tool
 from jobrescue.apply.fake import FakePage, FakeResponse, text_turn, usage
 from jobrescue.apply.manager import ApplyError, ApplyManager
 
@@ -73,7 +74,7 @@ async def test_dry_run_never_submits(mode):
     job = seed(dry_run=True, mode=mode)
     manager, browser, _ = make([form_page()], [fill_calls(), READY])
     app = await ended(manager, await manager.start(job))
-    assert app.status == "filled_not_submitted" and "nothing was sent" in app.summary
+    assert app.status == "filled_not_submitted" and "final submit was not pressed" in app.summary
     assert not browser.clicked("e9") and len(app.filled) == 3
     assert any(e.screenshot for e in app.events)
 
@@ -267,7 +268,10 @@ async def test_password_never_leaks_and_is_reused(caplog):
         ("fill_secret", secret), ("fill_secret", {**secret, "ref": "e5"}), echo, fill_calls(), READY,
     ]
     manager, browser, model = make([page], turns)
-    app = await ended(manager, await manager.start(job))
+    app_id = await manager.start(job)
+    await until(app_id, "needs_answer")  # a dry run asks before it sets up a real account
+    await manager.answer(app_id, "Yes, create the account")
+    app = await ended(manager, app_id)
     password = config.get_secret(secrets_tool.secret_name("boards.greenhouse.io"))
     assert password and len(password) == 16
     typed = [a for a in browser.actions if a[0] == "fill" and a[1] in ("e4", "e5")]
@@ -444,7 +448,13 @@ async def test_start_checks_the_basics():
     job = seed()
     with db.session() as conn:
         conn.execute("UPDATE tracks SET resume_path = ''")
-    with pytest.raises(ApplyError, match="resume"):
+    with pytest.raises(ApplyError, match='Upload a resume to the "Backend" role first.'):
+        await manager.start(job)
+    with pytest.raises(ApplyError, match="That role was not found."):
+        await manager.start(job, track_id=999)
+    with db.session() as conn:
+        conn.execute("UPDATE jobs SET track_id = NULL")
+    with pytest.raises(ApplyError, match="Choose which role's resume"):
         await manager.start(job)
 
 
@@ -456,3 +466,210 @@ async def test_screenshot_returns_an_image_and_dialogs_are_reported():
     blocks = model.results()[0]["content"]
     assert blocks[-1]["type"] == "image" and blocks[-1]["source"]["media_type"] == "image/png"
     assert "Session expires soon" in blocks[0]["text"]
+
+
+SECRET = ("fill_secret", {"ref": "p1", "name": "site_password"})
+HOST = "boards.greenhouse.io"
+
+
+def account_page(url=URL):
+    return FakePage(url=url, elements=[
+        E("p0", label="Email", type="email"), E("p1", label="Password", type="password"),
+        E("p2", label="Confirm password", type="password"), E("p3", "button", label="Create account", submits=True),
+    ])
+
+
+async def test_dry_run_asks_before_a_real_account_and_no_stops():
+    job = seed(dry_run=True)
+    manager, browser, _ = make([account_page()], [SECRET])
+    app_id = await manager.start(job)
+    app = await until(app_id, "needs_answer")
+    assert app.pending.kind == "answer" and app.pending.sensitive
+    assert app.pending.options == ["Yes, create the account", "No, stop here"]
+    assert "Dry run is on" in app.pending.prompt and HOST in app.pending.prompt and "email" in app.pending.prompt
+    assert not secrets_tool.has_site_password(HOST)
+    await manager.answer(app_id, "No, stop here")
+    app = await ended(manager, app_id)
+    assert app.status == "filled_not_submitted"
+    assert app.summary == f"Dry run: stopped before creating an account on {HOST}. Nothing was sent."
+    assert "fill" not in browser.names() and not secrets_tool.has_site_password(HOST)
+    with db.session() as conn:
+        assert conn.execute("SELECT count(*) FROM site_accounts").fetchone()[0] == 0
+
+
+async def test_dry_run_account_question_comes_once_and_the_summary_tells_what_was_sent():
+    job = seed(dry_run=True)
+    form = form_page(url=URL + "/form")
+    turns = [
+        ("fill", {"ref": "p0", "text": "asha.rao@example.com", "source": "profile"}),
+        [SECRET, ("fill_secret", {"ref": "p2", "name": "site_password"})], click("p3", "other"), fill_calls(), READY,
+    ]
+    manager, browser, _ = make([account_page(), form], turns, on_click={"p3": form.url})
+    app_id = await manager.start(job)
+    await until(app_id, "needs_answer")
+    await manager.answer(app_id, "Yes, create the account")
+    app = await ended(manager, app_id)
+    assert [e.kind for e in app.events].count("question") == 1 and secrets_tool.has_site_password(HOST)
+    first = app.summary.split("\n")[0]
+    assert "final submit was not pressed" in first and f"An account was created on {HOST}." in first
+    assert "earlier steps were saved" in first and "Files were attached" in first
+    assert "nothing was sent" not in app.summary.lower()
+
+
+@pytest.mark.parametrize("url,dry_run,stored", [
+    (URL, False, False), (URL, True, True), ("http://127.0.0.1:9911/demo/jobs/x", True, False),
+])
+async def test_no_account_question_when_it_is_not_needed(url, dry_run, stored):
+    job = seed(url=url, dry_run=dry_run)
+    if stored:
+        secrets_tool.site_password(HOST, "asha.rao@example.com")
+    manager, browser, _ = make([account_page(url)], [SECRET, ("finish", {"outcome": "blocked", "summary": "x"})])
+    app = await ended(manager, await manager.start(job))
+    assert "fill" in browser.names() and not any(e.kind == "question" for e in app.events)
+
+
+async def test_the_page_is_checked_again_after_the_account_question():
+    job = seed(dry_run=True)
+    page = account_page()
+    manager, browser, model = make([page], [SECRET, ("finish", {"outcome": "blocked", "summary": "x"})])
+    app_id = await manager.start(job)
+    await until(app_id, "needs_answer")
+    page.elements[1] = E("p1", label="Nickname")
+    await manager.answer(app_id, "Yes, create the account")
+    await ended(manager, app_id)
+    assert model.results()[0]["is_error"] and "fill" not in browser.names()
+
+
+async def test_summaries_claim_only_what_happened():
+    job = seed(dry_run=True)
+    calls = fill_calls()[:2]
+    manager, _, _ = make([form_page()], [calls, READY, READY])
+    first = (await ended(manager, await manager.start(job))).summary.split("\n")[0]
+    assert first == "Dry run: the form was filled in and the final submit was not pressed."
+
+    # A step saved without a new address, then a "no" at the review.
+    job = seed(url=URL + "?again")
+    step = form_page(E("e8", "button", label="Save and continue"), url=URL + "?again")
+    manager, _, _ = make([step], [calls, click("e8", "next_step"), READY, READY])
+    app_id = await manager.start(job)
+    await until(app_id, "ready_to_submit")
+    await manager.cancel(app_id)
+    first = repo.get_application(app_id).summary.split("\n")[0]
+    assert first == (
+        "You chose not to submit, so the final submit was not pressed. "
+        "The details entered in earlier steps were saved on the site."
+    )
+
+
+async def test_going_back_does_not_count_as_a_saved_step():
+    job = seed(dry_run=True)
+    form = form_page(url=URL + "/form")
+    posting = form_page(E("e20", "link", label="Open form"))
+    manager, _, _ = make([posting, form], [
+        click("e20", "open_form"), fill_calls()[:2], ("press_key", {"key": "Back"}), READY, READY,
+    ], on_click={"e20": form.url})
+    app = await ended(manager, await manager.start(job))
+    assert "earlier steps" not in app.summary
+
+
+async def test_declining_after_a_rejected_submit_does_not_deny_the_first_one():
+    job = seed()
+    manager, _, _ = make([form_page()], [fill_calls(), READY, READY], on_click={})
+    app_id = await manager.start(job)
+    await until(app_id, "ready_to_submit")
+    await manager.approve_submit(app_id)
+    await until(app_id, "ready_to_submit")
+    await manager.cancel(app_id)
+    assert "was pressed, but the result was not confirmed" in repo.get_application(app_id).summary
+
+
+def test_has_site_password():
+    assert not secrets_tool.has_site_password(HOST)
+    password, new = secrets_tool.site_password(HOST, "asha.rao@example.com")
+    assert new and secrets_tool.has_site_password(HOST.upper())
+    config.delete_secret(secrets_tool.secret_name(HOST))
+    assert not secrets_tool.has_site_password(HOST)
+
+
+# --- the run log --------------------------------------------------------------
+
+
+def log_text():
+    return runlog.log_path().read_text("utf-8")
+
+
+async def test_log_has_the_traceback_but_never_the_password(monkeypatch):
+    job = seed()
+    manager, browser, _ = make([account_page()], [
+        ("fill", {"ref": "p0", "text": "typed-by-the-agent", "source": "profile"}),
+        ("fill", {"ref": "p1", "text": "x", "source": "profile"}), SECRET, ("scroll", {"direction": "down"}),
+    ])
+
+    async def boom(direction):
+        raise KeyError(f"lost {config.get_secret(secrets_tool.secret_name(HOST))} sk-ant-api03-abc_DEF")
+
+    monkeypatch.setattr(browser, "scroll", boom)
+    app = await ended(manager, await manager.start(job))
+    password = config.get_secret(secrets_tool.secret_name(HOST))
+    text = log_text()
+    assert app.status == "failed" and "(KeyError)" in app.error
+    assert app.error.endswith(f"Details are in {config.data_dir() / 'logs' / 'jobrescue.log'}.")
+    assert "Traceback" in text and "in boom" in text and "KeyError" in text and "•••" in text
+    assert password and password not in text + app.model_dump_json() and "sk-ant" not in text
+    assert "typed-by-the-agent" not in text and "tool fill: ok" in text and "tool fill: refused" in text
+    assert "model turn 1: tool_use, tokens in 10" in text and "out 5" in text
+
+
+async def test_log_without_a_redactor_drops_exception_text(monkeypatch):
+    job = seed()
+    manager, browser, _ = make([form_page()], [])
+
+    word = "hu" + "sh"  # a traceback quotes source lines, so keep the word out of them
+
+    async def boom():
+        try:
+            raise ValueError(f"inner {word}")
+        except ValueError as exc:
+            raise RuntimeError(f"outer {word}") from exc
+
+    monkeypatch.setattr(browser, "start", boom)
+    app = await ended(manager, await manager.start(job))
+    text = log_text()
+    assert app.status == "failed" and "Details are in" in app.error and browser.closed
+    assert "RuntimeError" in text and "ValueError" in text and "in boom" in text and word not in text
+
+
+async def test_an_error_outside_the_agent_does_not_leave_the_run_stuck(monkeypatch):
+    job = seed()
+    manager, _, _ = make([form_page()], [])
+    monkeypatch.setattr(repo, "get_job", lambda _id, _real=repo.get_job, _n=iter([0]): _real(_id) if next(_n, 1) == 0 else 1 / 0)
+    app = await ended(manager, await manager.start(job))
+    assert app.status == "failed" and "(ZeroDivisionError)" in app.error
+
+
+async def test_model_error_detail_goes_to_the_log():
+    from jobrescue.llm import LLMError
+    job = seed()
+    manager, _, _ = make([form_page()], [LLMError("Claude rejected the request.", detail="tools.5: bad schema")])
+    app = await ended(manager, await manager.start(job))
+    assert app.error.startswith("Claude rejected the request. Details are in") and "tools.5: bad schema" in log_text()
+
+
+async def test_a_log_that_cannot_be_written_does_not_matter():
+    (config.data_dir() / "logs").write_text("in the way")
+    job = seed(dry_run=True)
+    manager, _, _ = make([form_page()], [fill_calls(), READY])
+    assert (await ended(manager, await manager.start(job))).status == "filled_not_submitted"
+
+
+def test_log_handler_is_attached_once_and_hides_other_modules_exception_text():
+    assert runlog.attach() and runlog.attach()
+    app_log = logging.getLogger("jobrescue")
+    files = [h for h in app_log.handlers if isinstance(h, RotatingFileHandler)]
+    assert len(files) == 1 and (files[0].maxBytes, files[0].backupCount) == (1_000_000, 3)
+    word = "hu" + "sh"
+    try:
+        raise ValueError(word)
+    except ValueError:
+        logging.getLogger("jobrescue.services").exception("search failed")
+    assert "search failed" in log_text() and "ValueError" in log_text() and word not in log_text()

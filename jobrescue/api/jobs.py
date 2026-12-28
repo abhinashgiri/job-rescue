@@ -40,6 +40,10 @@ class StateIn(BaseModel):
     user_state: UserState
 
 
+class TrackChoiceIn(BaseModel):
+    track_id: Optional[int]  # required: null means "match automatically again"
+
+
 class AddUrlIn(BaseModel):
     url: str
     track_id: Optional[int] = None
@@ -88,7 +92,7 @@ async def add_job_url(body: AddUrlIn) -> Job:
     if not re.match(r"https?://[^\s/]", url, re.IGNORECASE):
         raise HTTPException(422, "Paste the full link to the job posting, starting with https://.")
     if body.track_id is not None and repo.get_track(body.track_id) is None:
-        raise HTTPException(422, "That track does not exist.")
+        raise HTTPException(422, "That role does not exist.")
     try:
         return await services.get_search_runner().add_job_url(url, body.track_id)
     except (ValueError, LookupError) as exc:
@@ -106,6 +110,20 @@ def get_job(job_id: int) -> Job:
 def set_state(job_id: int, body: StateIn) -> Job:
     with db.session() as conn:
         conn.execute("UPDATE jobs SET user_state = ? WHERE id = ?", (body.user_state, job_id))
+    return require_job(job_id)
+
+
+@router.put("/{job_id}/track")
+def set_track(job_id: int, body: TrackChoiceIn) -> Job:
+    require_job(job_id)
+    if body.track_id is not None and repo.get_track(body.track_id) is None:
+        raise HTTPException(422, "That role does not exist.")
+    from ..search import set_job_track
+
+    try:
+        set_job_track(job_id, body.track_id)
+    except ValueError as exc:
+        raise refusal(exc, 409, "Could not change the role of this job.") from exc
     return require_job(job_id)
 
 
@@ -151,7 +169,7 @@ def _has_active_application(job_id: int) -> bool:
 def _resume_track(track_id: Optional[int]) -> Track:
     track = repo.get_track(track_id)
     if track is None:
-        raise HTTPException(422, "Choose a track with a resume for this job first.")
+        raise HTTPException(422, "Choose a role with a resume for this job first.")
     if not track.has_resume or not Path(track.resume_path).is_file():
-        raise HTTPException(422, f"Upload a resume to the track “{track.name}” first.")
+        raise HTTPException(422, f"Upload a resume to the role “{track.name}” first.")
     return track

@@ -56,7 +56,7 @@ function SubmitCard({ app, pending, act }) {
     ${written > 0 && html`<p class="note">${written === 1 ? 'One answer was' : `${written} answers were`} written by Claude and marked below. Check that ${written === 1 ? 'it is' : 'they are'} true.</p>`}
     ${app.filled.length > 0 ? html`<${FilledTable} fields=${app.filled} />` : html`<p class="note bad">No list of filled fields came with this form. Check the browser window before you submit.</p>`}
     <${Shot} name=${pending.screenshot} large />
-    ${app.dry_run && html`<p class="note">Dry run is on for this application, so nothing will be sent to the employer.</p>`}
+    ${app.dry_run && html`<p class="note">Dry run is on for this application, so the final submit will not be pressed.</p>`}
     <div class="row"><${ActionButton} kind="primary big" busyText="Submitting…" onAct=${() => act((api) => api.submitApplication(app.id))}>Submit application<//>
       <${ActionButton} busyText="Stopping…" onAct=${() => act((api) => api.cancelApplication(app.id))}>Don’t submit<//></div>`;
 }
@@ -127,7 +127,7 @@ function Practice() {
         <h2>${s.job_slug}</h2><p class="muted">${formatDate(s.created_at)}</p>
         <dl class="facts">${rows(s.fields).map(([k, v]) => html`<dt key=${`k${k}`}>${k}</dt><dd key=${`v${k}`} class="pre">${asText(v) || 'Empty'}</dd>`)}
           ${rows(s.files).map(([k, v]) => html`<dt key=${`fk${k}`}>File: ${k}</dt><dd key=${`fv${k}`}>${asText(v)}</dd>`)}</dl></section>`)
-      : html`<${Empty} title="Nothing received yet"><p>A dry run never submits, so nothing arrives here while dry run is on. Turn it off in Settings and apply to a practice job.</p><//>`)}<//></div>`;
+      : html`<${Empty} title="Nothing received yet"><p>A dry run never presses the final submit, so nothing arrives here while dry run is on. Turn it off in Settings and apply to a practice job.</p><//>`)}<//></div>`;
 }
 
 export function Applications({ route }) {

@@ -16,7 +16,7 @@ from typing import Any, Literal, Optional, Protocol, Union
 from .. import config, repo
 from ..models import Application, FilledField, Job, PendingRequest, Profile, Track
 from .browser import BrowserClosed, BrowserError, BrowserSession
-from .secrets_tool import MASK, Redactor, site_password
+from .secrets_tool import MASK, Redactor, has_site_password, site_password
 from .sites import SiteAllowlist, host_of, is_app_itself, is_loopback, is_sign_in_host, site_key
 from .snapshot import FIELD_KINDS, HUMAN_CHECK_HOSTS, Element, PageSnapshot, render_changes, render_full
 
@@ -90,8 +90,7 @@ TOOLS: list[dict[str, Any]] = [
             "ref": _REF,
             "intent": {"type": "string", "enum": INTENTS},
             "source": {
-                "type": ["string", "null"],
-                "enum": [*SOURCES, None],
+                "anyOf": [{"type": "string", "enum": SOURCES}, {"type": "null"}],
                 "description": "Where the answer comes from when the click answers a question (intent choose_option); otherwise null.",
             },
         },
@@ -164,6 +163,23 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 _SCHEMAS = {t["name"]: t["input_schema"] for t in TOOLS}
+_JSON_TYPES: dict[str, type] = {"string": str, "boolean": bool, "integer": int, "array": list, "null": type(None)}
+
+
+def _fits(spec: dict[str, Any], value: Any) -> bool:
+    """Whether a value matches one property's schema (the few keywords used above)."""
+    if "anyOf" in spec:
+        return any(_fits(option, value) for option in spec["anyOf"])
+    types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
+    if isinstance(value, bool) and "boolean" not in types:
+        return False  # bool is an int in Python, not in JSON
+    if not isinstance(value, tuple(_JSON_TYPES[t] for t in types)) or ("enum" in spec and value not in spec["enum"]):
+        return False
+    return not isinstance(value, list) or "items" not in spec or all(_fits(spec["items"], v) for v in value)
+
+
+def is_known_tool(name: str) -> bool:
+    return name in _SCHEMAS
 
 # ----------------------------------------------------------------------------
 # Label rules
@@ -302,7 +318,10 @@ class _State:
     user_answers: list[str] = field(default_factory=list)
     consents: list[str] = field(default_factory=list)  # normalised texts the user said yes to
     bank_used: set[str] = field(default_factory=set)
-    new_accounts: list[str] = field(default_factory=list)
+    new_accounts: list[str] = field(default_factory=list)  # hosts a new password was typed on
+    account_forms_sent: set[str] = field(default_factory=set)  # of those, where the page then moved on
+    account_ok: set[str] = field(default_factory=set)  # dry run: hosts where the user agreed to a new account
+    steps_saved: bool = False  # details entered on an earlier page or step have reached the site
     last_combo: str = ""
     submit_pressed: bool = False
     submit_attempts: int = 0
@@ -311,6 +330,10 @@ class _State:
 
 
 MAX_AUTO_SUBMITS = 3
+
+
+def _page_key(url: str) -> str:
+    return url.split("#")[0].split("?")[0]
 
 
 class ToolExecutor:
@@ -374,11 +397,8 @@ class ToolExecutor:
         properties = schema["properties"]
         if not isinstance(args, dict) or set(args) != set(properties):
             raise ToolError(f"{name} takes exactly these arguments: {', '.join(properties) or 'none'}.")
-        kinds = {"string": str, "boolean": bool, "integer": int, "array": list, "null": type(None)}
         for key, spec in properties.items():
-            types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
-            value = args[key]
-            if not isinstance(value, tuple(kinds[t] for t in types)) or ("enum" in spec and value not in spec["enum"]):
+            if not _fits(spec, args[key]):
                 raise ToolError(f"{name}: bad value for {key}.")
 
     def _clean(self, content: Content) -> Content:
@@ -399,8 +419,16 @@ class ToolExecutor:
 
     async def _refresh(self) -> PageSnapshot:
         await self._ensure_site()
-        self._page = await self.browser.snapshot()
+        before, self._page = self._page, await self.browser.snapshot()
+        if before is not None and _page_key(before.url) != _page_key(self._page.url):
+            self._moved_on()
         return self._page
+
+    def _moved_on(self) -> None:
+        """The form went to its next page or step, taking what was entered with it."""
+        if self.state.records:
+            self.state.steps_saved = True
+            self.state.account_forms_sent.update(self.state.new_accounts)
 
     async def _show(self, full: bool = False) -> str:
         """Re-read the page and describe it (or what changed) for the model."""
@@ -481,7 +509,7 @@ class ToolExecutor:
     # --- records ---------------------------------------------------------------
 
     def _record(self, ref: str, label: str, value: str, source: str) -> None:
-        page = (self._page.url if self._page else "").split("#")[0].split("?")[0]
+        page = _page_key(self._page.url if self._page else "")
         item = FilledField(label=self.redact(label)[:300], value=self.redact(value), source=source)
         fresh = _Record(ref, page, item)
         present = {e.ref for e in self._page.elements} if self._page else set()
@@ -646,7 +674,7 @@ class ToolExecutor:
         if kind == "resume":
             path = Path(self.track.resume_path) if self.track and self.track.resume_path else None
             if path is None or not path.is_file():
-                raise ToolError("There is no resume file for this track. Finish as blocked and say so.")
+                raise ToolError("There is no resume file for this role. Finish as blocked and say so.")
             return path, (Path(self.track.resume_filename).name if self.track.resume_filename else path.name)
         text = self.profile.cover_letter.strip()
         if not text:
@@ -660,7 +688,8 @@ class ToolExecutor:
         path.write_text(text + "\n", "utf-8")
         return path, "cover-letter.txt"
 
-    async def _tool_fill_secret(self, ref: str, name: str) -> str:
+    async def _password_target(self, ref: str) -> tuple[Element, str]:
+        """The password field and the host that would receive the password."""
         el = await self._element(ref)
         if not el.is_password:
             raise ToolError("fill_secret only types into a password field.")
@@ -670,6 +699,47 @@ class ToolExecutor:
         host = host_of(url)
         if not url.startswith("https://") and not is_loopback(host):
             raise ToolError("This page is not encrypted (no https), so the app will not type a password into it.")
+        return el, host
+
+    def _must_ask_before_account(self, host: str) -> bool:
+        """A dry run promises not to send the application, so a real new account needs its own yes."""
+        return (
+            self.application.dry_run
+            and not is_loopback(host)
+            and host not in self.state.account_ok
+            and not has_site_password(host)
+        )
+
+    async def _confirm_new_account(self, host: str) -> None:
+        question = (
+            f"Dry run is on, but {host} needs an account before its form can be filled in. Creating the account sends "
+            f"your email address ({self.profile.email}) and a new password to {host}. Create it?"
+        )
+        self._event("question", question)
+        reply = await self.channel.ask(
+            PendingRequest(
+                kind="answer", prompt=question, options=["Yes, create the account", "No, stop here"], sensitive=True
+            ),
+            host=host,
+        )
+        self._event("answer", reply.text)
+        if not is_yes(reply.text):
+            sent = self._sent_note()
+            raise RunEnded(
+                "filled_not_submitted",
+                f"Dry run: stopped before creating an account on {host}. "
+                + (f"The application was not submitted.{sent}" if sent else "Nothing was sent."),
+            )
+        self.state.account_ok.add(host)
+
+    async def _tool_fill_secret(self, ref: str, name: str) -> str:
+        el, host = await self._password_target(ref)
+        if self._must_ask_before_account(host):
+            await self._confirm_new_account(host)
+            # The page may have moved on while the user was deciding.
+            el, now = await self._password_target(ref)
+            if now != host:
+                raise ToolError("The page changed while waiting for the user. Take a snapshot.")
         password, new = site_password(host, self.profile.email)
         self.redact.add(password)  # before anything can echo it
         if new:
@@ -730,6 +800,8 @@ class ToolExecutor:
         elif el.kind == "button" and _ATTACH.match(_norm(el.label)) and not any(r.item.source == "file" for r in self.state.records):
             raise ToolError("Clicking this opens a file window the page cannot use. Call upload_file with this ref instead.")
         await self.browser.click(ref)
+        if intent == "next_step":
+            self._moved_on()
         if el.kind == "combobox":
             self.state.last_combo = ref
         if el.kind == "option" or (intent == "choose_option" and el.kind == "button"):
@@ -751,7 +823,7 @@ class ToolExecutor:
         if not el.group:
             self._record(el.ref, el.label, "Yes", source)
             return
-        page = self._page.url.split("#")[0].split("?")[0] if self._page else ""
+        page = _page_key(self._page.url) if self._page else ""
         self.state.records = [
             r for r in self.state.records
             if r.ref == el.ref or r.page != page or r.item.label != self.redact(el.group)[:300]
@@ -791,6 +863,7 @@ class ToolExecutor:
         page = await self._refresh()
         if key == "Back":
             await self.browser.go_back()
+            self._page = None  # going back sends nothing, so it does not count as a saved step
             self._event("tool", "Went back")
             return await self._after("Went back.")
         focused = page.get(page.focused)
@@ -923,9 +996,21 @@ class ToolExecutor:
                 parts.append("Already on the form (put there by the site or by you):\n" + "\n".join(other[:30]))
         return self.redact("\n\n".join(parts))
 
-    def _accounts_note(self) -> str:
-        hosts = ", ".join(dict.fromkeys(self.state.new_accounts))
-        return f" A password was set up for an account on {hosts} along the way." if hosts else ""
+    def _sent_note(self) -> str:
+        """What has already reached the site in this run, even though the application was not submitted."""
+        hosts = list(dict.fromkeys(self.state.new_accounts))
+        created = [h for h in hosts if h in self.state.account_forms_sent]
+        typed = [h for h in hosts if h not in self.state.account_forms_sent]
+        parts = []
+        if created:
+            parts.append(f"An account was created on {', '.join(created)}.")
+        if typed:
+            parts.append(f"A new password was typed in for an account on {', '.join(typed)}.")
+        if self.state.steps_saved:
+            parts.append("The details entered in earlier steps were saved on the site.")
+        if any(r.item.source == "file" for r in self.state.records):
+            parts.append("Files were attached to the form, and some sites receive those right away.")
+        return "".join(f" {p}" for p in parts)
 
     async def _submit_gate(self, el: Element, summary: str) -> str:
         """The only way the final submit control is ever pressed."""
@@ -939,17 +1024,19 @@ class ToolExecutor:
         if self.application.dry_run:
             raise RunEnded(
                 "filled_not_submitted",
-                f"Dry run: the application was filled in but nothing was sent.{self._accounts_note()}\n\n{review}",
+                f"Dry run: the form was filled in and the final submit was not pressed.{self._sent_note()}\n\n{review}",
             )
         if self.application.mode == "review":
             reply = await self.channel.ask(
                 PendingRequest(kind="submit", prompt=review, screenshot=shot), host=self.site_host()
             )
             if reply.kind != "approved":
-                raise RunEnded(
-                    "filled_not_submitted",
-                    f"You chose not to submit. The application was not sent.{self._accounts_note()}\n\n{review}",
+                earlier = self.unconfirmed_submit()  # e.g. the site showed errors after a first try
+                said = (
+                    f"You chose not to submit again. {earlier}" if earlier
+                    else "You chose not to submit, so the final submit was not pressed."
                 )
+                raise RunEnded("filled_not_submitted", f"{said}{self._sent_note()}\n\n{review}")
             self._event("answer", "You approved the submission")
             el = await self._find_again(el)
         elif self.state.submit_attempts >= MAX_AUTO_SUBMITS:
@@ -995,7 +1082,7 @@ class ToolExecutor:
         if outcome == "filled_not_submitted":
             if warning:
                 raise RunEnded("failed", summary, error=warning)
-            raise RunEnded("filled_not_submitted", summary + self._accounts_note())
+            raise RunEnded("filled_not_submitted", summary + self._sent_note())
         raise RunEnded("failed", summary, error=" ".join(p for p in (summary, warning) if p))
 
     def unconfirmed_submit(self) -> str:

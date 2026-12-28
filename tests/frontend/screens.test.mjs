@@ -13,7 +13,7 @@ const skip = JSDOM ? false : 'jsdom not found (set JSDOM_DIR)';
 const EVIL = '<img src=x onerror=alert(1)>';
 const now = new Date().toISOString();
 const track = { id: 1, name: 'Backend', title_keywords: ['backend'], exclude_keywords: [], notes: '', resume_filename: 'asha.pdf', resume_path: '/x', resume_text: `Asha Rao ${EVIL}` };
-const settings = { model: 'claude-opus-5-6', effort: 'medium', apply_mode: 'review', dry_run: true, score_with_claude: true, max_scores_per_search: 40, max_agent_steps: 80, search_interval_minutes: 0, include_demo_board: true, api_key_set: true };
+const settings = { model: 'claude-opus-5-6', effort: 'medium', apply_mode: 'review', dry_run: true, score_with_claude: true, max_scores_per_search: 40, max_agent_steps: 80, search_interval_minutes: 0, include_demo_board: true, api_key_set: true, credential_source: 'profile' };
 const job = { id: 5, ats: 'greenhouse', company: 'Example', company_token: 'ex', external_id: '1', title: EVIL, location: 'Bengaluru', remote: null, url: 'javascript:alert(1)', description_text: `Hi ${EVIL}`, department: '', posted_at: now, pay: { min: 100, max: 200, currency: 'USD', period: 'year' }, first_seen_at: now, closed_at: '', track_id: 1, track_name: 'Backend', passed_filters: false, filter_reasons: [EVIL], filter_notes: ['pay not listed'], fit: { score: 82, verdict: 'strong', summary: EVIL, strengths: [EVIL], gaps: [], pay_mentioned: '' }, user_state: 'new', application_id: null, application_status: '' };
 const application = { id: 9, job_id: 5, track_id: 1, status: 'ready_to_submit', mode: 'review', dry_run: false, started_at: now, updated_at: now, finished_at: '', summary: '', error: '', steps: 3, input_tokens: 1000, output_tokens: 50,
   pending: { kind: 'submit', prompt: `Check ${EVIL}`, options: [], field_label: '', sensitive: false, screenshot: 'a.png' },
@@ -21,7 +21,7 @@ const application = { id: 9, job_id: 5, track_id: 1, status: 'ready_to_submit', 
   job: { id: 5, title: EVIL, company: 'Example', location: '', url: 'https://example.com/1' },
   events: [{ id: 1, application_id: 9, ts: now, kind: 'tool', message: EVIL, data: {}, screenshot: '../bad' }, { id: 2, application_id: 9, ts: now, kind: 'screenshot', message: '', data: {}, screenshot: 'b.png' }] };
 const db = {
-  'GET /health': { ok: true, version: '0.1.0', data_dir: '/tmp/x', api_key_set: true, has_profile: true, tracks: 1, playwright_ready: false },
+  'GET /health': { ok: true, version: '0.1.0', data_dir: '/tmp/x', api_key_set: true, credential_source: 'profile', has_profile: true, tracks: 1, playwright_ready: false },
   'GET /settings': settings,
   'GET /profile': { first_name: 'Asha', last_name: '', email: 'asha.rao@example.com', education: [{ school: EVIL, start_year: 2019 }], experience: [{ company: 'Example' }], skills: ['Python', EVIL], extra_facts: ['One, two'] },
   'POST /profile/from-resume': { first_name: 'Asha', last_name: 'Rao', email: 'other@example.com', skills: ['Go'] },
@@ -111,11 +111,52 @@ test('apply asks first, says the mode, then opens the application', { skip }, as
   calls.length = 0;
   await click('Apply');
   assert.equal(calls.some((c) => c.key === 'POST /jobs/5/apply'), false);
-  assert.match(text(), /Dry run: fills the form, sends nothing/);
+  assert.match(text(), /Dry run: only the final submit is held back\. Earlier steps.*still reach the site.*asks you before creating a real one/);
   await click('Start dry run');
   const sent = calls.find((c) => c.key === 'POST /jobs/5/apply');
   assert.deepEqual(JSON.parse(sent.body), { track_id: 1, mode: 'review' });
   assert.equal(dom.window.location.hash, '#/applications/9');
+});
+
+test('changing the role on a job saves it, unlocks scoring, and a failure puts it back', { skip }, async () => {
+  const old = db['GET /jobs/5'];
+  const select = () => $('.resumepick select');
+  const pick = async (value) => { select().value = value; select().dispatchEvent(new dom.window.Event('change', { bubbles: true })); await wait(); };
+  db['GET /jobs/5'] = { ...old, track_id: null, track_name: '', fit: null };
+  await go('#/setup'); await go('#/jobs/5?view=all');
+  assert.match($('.resumepick label').textContent, /sets which resume is used/);
+  assert.equal(select().value, '');
+  assert.equal(button('Score fit').disabled, true);
+  await pick('1'); // no stub: the server refuses
+  assert.match($('.toast.error').textContent, /No stub for PUT \/jobs\/5\/track/);
+  assert.equal(select().value, '');
+  $('.toast.error button').click();
+  db['PUT /jobs/5/track'] = { ...db['GET /jobs/5'], track_id: 1, filter_notes: ['role chosen by you', 'pay not listed'] };
+  calls.length = 0;
+  await pick('1');
+  assert.deepEqual(JSON.parse(calls.find((c) => c.key === 'PUT /jobs/5/track').body), { track_id: 1 });
+  assert.equal(select().value, '1');
+  assert.equal(button('Score fit').disabled, false);
+  assert.match($('.resumepick').textContent, /You chose this role/);
+  assert.doesNotMatch($('.detail').textContent, /role chosen by you/);
+  calls.length = 0;
+  await pick('');
+  assert.deepEqual(JSON.parse(calls.find((c) => c.key === 'PUT /jobs/5/track').body), { track_id: null });
+  db['GET /jobs/5'] = old;
+});
+
+test('the credential in use is named, and only a saved key can be removed', { skip }, async () => {
+  for (const [source, words] of [['saved', 'A key is saved in the app'], ['environment', 'Using ANTHROPIC_API_KEY from your environment'],
+    ['profile', 'Using your `ant auth login` sign-in'], ['', 'No Claude key or sign-in was found yet']]) {
+    db['GET /health'] = { ...db['GET /health'], credential_source: source };
+    await go('#/setup'); await click('Check again');
+    for (const hash of ['#/setup', '#/settings']) {
+      await go(hash);
+      assert.ok($('.keystate').textContent.includes(words), `${source}: ${$('.keystate').textContent}`);
+      assert.equal([...dom.window.document.querySelectorAll('.keypanel button')].some((b) => b.textContent === 'Remove'), source === 'saved');
+    }
+  }
+  assert.match($('.dryrun').title, /only the final submit is held back/);
 });
 
 test('sensitive question, typed answer survives a live refetch, then is sent', { skip }, async () => {
@@ -142,7 +183,7 @@ test('browser step and finished application', { skip }, async () => {
   assert.ok(button('I’ve done it, continue'));
   db['GET /applications/9'] = { ...old, status: 'filled_not_submitted', dry_run: true, pending: null };
   await go('#/setup'); await go('#/applications/9');
-  assert.match(text(), /nothing was submitted because dry run was on/);
+  assert.match(text(), /final submit was not pressed because dry run was on/);
   assert.equal(button('Cancel'), undefined);
   db['GET /applications/9'] = old;
 });

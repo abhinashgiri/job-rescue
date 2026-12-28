@@ -46,15 +46,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+CREDENTIALS = {
+    "saved": "a key is saved in the app",
+    "environment": "using ANTHROPIC_API_KEY from your environment",
+    "profile": "using your `ant auth login` sign-in",
+    "": "not found (add an API key under Settings)",
+}
+
+
 def banner(url: str) -> str:
     from .api.health import playwright_ready
 
-    credential = "found" if config.has_api_key() else "not found (add an API key under Settings)"
     lines = [
         f"{config.APP_NAME} {config.VERSION}",
         f"  Open:              {url}",
         f"  Your data:         {config.data_dir()}",
-        f"  Claude credential: {credential}",
+        f"  Claude credential: {CREDENTIALS[config.credential_source()]}",
     ]
     if not playwright_ready():
         lines.append("  One-time setup:    python -m playwright install chromium")

@@ -60,6 +60,7 @@ def test_health(client, tmp_path, monkeypatch):
     r = client.get("/api/health").json()
     assert r == {
         "ok": True, "version": config.VERSION, "data_dir": str(config.data_dir()), "api_key_set": False,
+        "credential_source": "",
         "has_profile": False, "tracks": 0, "playwright_ready": False,
     }  # fmt: skip
     (tmp_path / "pw/chromium_headless_shell-1/x").mkdir(parents=True)
@@ -70,6 +71,23 @@ def test_health(client, tmp_path, monkeypatch):
     new_track(client)
     r = client.get("/api/health").json()
     assert r["playwright_ready"] and r["has_profile"] and r["tracks"] == 1
+
+
+def test_credential_source_is_named(client, monkeypatch):
+    def shown():
+        health = client.get("/api/health").json()
+        assert health["credential_source"] == client.get("/api/settings").json()["credential_source"]
+        assert health["api_key_set"] is bool(health["credential_source"])
+        line = next(x for x in cli.banner("http://127.0.0.1:1").splitlines() if "Claude credential" in x)
+        return health["credential_source"], line.split(": ", 1)[1].strip()
+
+    assert shown() == ("", "not found (add an API key under Settings)")
+    monkeypatch.setenv("ANTHROPIC_PROFILE", "default")
+    assert shown() == ("profile", "using your `ant auth login` sign-in")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_KEY)
+    assert shown() == ("environment", "using ANTHROPIC_API_KEY from your environment")
+    client.put("/api/settings/api-key", json={"api_key": FAKE_KEY})
+    assert shown() == ("saved", "a key is saved in the app")
 
 
 def test_settings_partial_update(client, rematches):
@@ -271,6 +289,21 @@ def test_companies(client, monkeypatch):
     assert client.post("/api/companies", json={"url": "https://x.example"}).status_code == 503
 
 
+def test_deleting_a_company_removes_its_jobs(client):
+    beta = client.post("/api/companies", json={"name": "Beta", "ats": "lever", "token": "beta"}).json()
+    plain = add_job(ats="lever", company_token="beta")
+    applied = add_job(ats="lever", company_token="beta")
+    closed = add_job(ats="lever", company_token="beta", closed_at="2026-01-01T00:00:00Z")
+    application = repo.create_application(applied, None, "review", True)
+    repo.create_application(closed, None, "review", True)
+    others = [add_job(ats="greenhouse", company_token="beta"), add_job(ats="lever", company_token="other")]
+    assert client.delete(f"/api/companies/{beta['id']}").json() == {"ok": True}
+    assert repo.get_job(plain) is None and repo.get_job(applied).closed_at
+    assert repo.get_job(closed).closed_at == "2026-01-01T00:00:00Z"
+    assert repo.get_application(application.id).job.id == applied
+    assert sorted(j["id"] for j in client.get("/api/jobs").json()["items"]) == others
+
+
 # --- command line -------------------------------------------------------------
 
 
@@ -283,7 +316,7 @@ def test_cli_args_and_banner(monkeypatch, tmp_path):
     config.set_secret(config.API_KEY_SECRET, FAKE_KEY)
     text = cli.banner("http://127.0.0.1:9001")
     assert "http://127.0.0.1:9001" in text and str(config.data_dir()) in text
-    assert "playwright install chromium" in text and FAKE_KEY not in text and "credential: found" in text
+    assert "playwright install chromium" in text and FAKE_KEY not in text and "a key is saved in the app" in text
 
 
 @pytest.mark.parametrize("no_open", [True, False])

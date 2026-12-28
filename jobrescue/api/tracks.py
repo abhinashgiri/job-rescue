@@ -23,7 +23,7 @@ _MEDIA_TYPES = {
 def _columns(body: TrackIn) -> tuple[str, str, str, str]:
     name = body.name.strip()
     if not name:
-        raise HTTPException(422, "Give the track a name.")
+        raise HTTPException(422, "Give the role a name.")
     return (
         name,
         db.dumps(clean_words(body.title_keywords)),
@@ -72,7 +72,7 @@ async def delete_track(track_id: int) -> dict[str, bool]:
             f"SELECT 1 FROM applications WHERE track_id = ? AND status IN ({marks})", (track_id, *ACTIVE_STATUSES)
         ).fetchone()
         if busy:
-            raise HTTPException(409, "An application is using this track. Finish or cancel it first.")
+            raise HTTPException(409, "An application is using this role. Finish or cancel it first.")
         conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
     resumes.delete_stored(track.resume_path)
     await rematch()
@@ -106,7 +106,7 @@ async def upload_resume(track_id: int, file: UploadFile = File(...)) -> Track:
 def download_resume(track_id: int) -> FileResponse:
     track = require_track(track_id)
     if not track.resume_path or not Path(track.resume_path).is_file():
-        raise HTTPException(404, "This track has no resume yet.")
+        raise HTTPException(404, "This role has no resume yet.")
     return FileResponse(
         track.resume_path,
         filename=track.resume_filename,

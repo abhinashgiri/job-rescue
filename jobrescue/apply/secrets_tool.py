@@ -31,20 +31,27 @@ def generate_password() -> str:
     return "".join(chars)
 
 
+def _stored(host: str) -> str:
+    with db.session() as conn:
+        row = conn.execute("SELECT secret_name FROM site_accounts WHERE host = ?", (host.lower(),)).fetchone()
+    return (config.get_secret(row["secret_name"]) or "") if row else ""
+
+
+def has_site_password(host: str) -> bool:
+    """Whether `site_password` would reuse a password rather than create one."""
+    return bool(_stored(host))
+
+
 def site_password(host: str, email: str) -> tuple[str, bool]:
     """The password for this host, creating and recording one if there is none.
 
     Returns (password, newly_generated).
     """
     host = host.lower()
+    stored = _stored(host)
+    if stored:
+        return stored, False
     name = secret_name(host)
-    with db.session() as conn:
-        row = conn.execute("SELECT secret_name FROM site_accounts WHERE host = ?", (host,)).fetchone()
-    if row:
-        name = row["secret_name"]
-        stored = config.get_secret(name)
-        if stored:
-            return stored, False
     password = generate_password()
     config.set_secret(name, password)
     with db.session() as conn:

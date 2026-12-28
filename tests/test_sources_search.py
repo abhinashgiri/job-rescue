@@ -74,7 +74,7 @@ def test_run_upserts_matches_and_closes(boards):
     assert status.companies_done == status.companies_total == 1 and status.errors == []
     before = jobs()
     assert before["1"].track_id == track and before["1"].passed_filters
-    assert before["2"].filter_reasons == ["no role track matches this title"]
+    assert before["2"].filter_reasons == ["no role matches this title"]
     with db.session() as conn:
         conn.execute("UPDATE jobs SET user_state = 'saved', first_seen_at = 'then', fit = ?, fit_track_id = ? WHERE external_id = '1'",
                      (db.dumps(fit().model_dump()), track))
@@ -336,3 +336,71 @@ def test_add_url_own_practice_board_and_errors(monkeypatch):
     web(monkeypatch, lambda r: httpx.Response(404))
     with pytest.raises(search.SearchError, match="404"):
         run(search.SearchRunner().add_job_url("https://ok.example/job"))
+
+
+# --- a role the user chose ----------------------------------------------------
+
+
+def test_chosen_track_is_pinned_and_still_filtered(boards):
+    backend, finance = add_track(), add_track("Finance", '["controller"]')
+    runner = search.SearchRunner()
+    run(runner.run())
+    job = jobs()["1"]
+    search._save_fit(job.id, fit(), backend)
+    search.set_job_track(job.id, backend)  # same role: pinned, and the fit still counts
+    assert jobs()["1"].fit and search.ROLE_CHOSEN in jobs()["1"].filter_notes
+
+    search.set_job_track(job.id, finance)
+    moved = jobs()["1"]
+    assert (moved.track_id, moved.passed_filters, moved.fit) == (finance, True, None)
+    search._save_fit(job.id, fit(), backend)  # a score that was under way for the old role
+    assert jobs()["1"].fit is None
+
+    config.save_filters(Filters(title_exclude=["backend"]))
+    search.rematch_all()
+    run(runner.run())
+    kept = jobs()["1"]
+    assert kept.track_id == finance and not kept.passed_filters and kept.filter_reasons == ['title contains "backend"']
+    assert kept.filter_notes.count(search.ROLE_CHOSEN) == 1
+
+    config.save_filters(Filters())
+    search.set_job_track(job.id, None)
+    assert jobs()["1"].track_id == backend and search.ROLE_CHOSEN not in jobs()["1"].filter_notes
+
+
+def test_chosen_track_for_a_job_that_matches_none(boards):
+    track = add_track()
+    run(search.SearchRunner().run())
+    other = jobs()["2"]
+    assert other.track_id is None and not other.passed_filters
+    search.set_job_track(other.id, track)
+    assert jobs()["2"].passed_filters and jobs()["2"].filter_reasons == []
+    with db.session() as conn:
+        conn.execute("DELETE FROM tracks WHERE id = ?", (track,))
+    search.rematch_all()  # a deleted role releases the job
+    assert jobs()["2"].track_id is None and search.ROLE_CHOSEN not in jobs()["2"].filter_notes
+    for job_id, track_id in ((other.id, 99), (999, None)):
+        with pytest.raises(search.SearchError):
+            search.set_job_track(job_id, track_id)
+
+
+def test_changing_the_track_of_a_job_added_by_hand(boards):
+    first, second = add_track(), add_track("Platform", '["platform"]')
+    run(search.SearchRunner().run())
+    with db.session() as conn:
+        conn.execute("UPDATE jobs SET filter_notes = ? WHERE external_id = '2'", (db.dumps([search.ADDED_BY_HAND]),))
+    config.save_filters(Filters(companies_exclude=["fernway"]))
+    job_id = jobs()["2"].id
+    for track in (first, second):
+        search.set_job_track(job_id, track)
+        search.rematch_all()
+        assert jobs()["2"].track_id == track and jobs()["2"].filter_notes == [search.ADDED_BY_HAND]
+    search.set_job_track(job_id, None)
+    assert jobs()["2"].track_id is None and len(jobs()["2"].filter_reasons) == 2
+
+
+def test_company_removed_while_its_board_is_read(boards):
+    removed = company()
+    with db.session() as conn:
+        conn.execute("DELETE FROM companies")
+    assert search._store_listing(removed, boards.boards["fernway"]) == (0, 0) and jobs() == {}

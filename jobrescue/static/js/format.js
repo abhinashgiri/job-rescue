@@ -88,7 +88,7 @@ export function outcomeText(app) {
     case 'submitted': return 'The application was submitted. Look for a confirmation email from the employer.';
     case 'filled_not_submitted':
       return app.dry_run
-        ? 'The form was filled, and nothing was submitted because dry run was on. To send real applications, turn dry run off in Settings, then apply again.'
+        ? 'The form was filled, and the final submit was not pressed because dry run was on. The site may still have what was entered on earlier steps. To send real applications, turn dry run off in Settings, then apply again.'
         : 'The form was filled but not submitted.';
     case 'failed': return 'The application stopped before it was submitted.';
     case 'cancelled': return 'You cancelled this application. It was not submitted.';
@@ -96,15 +96,24 @@ export function outcomeText(app) {
   }
 }
 
+export const DRY_RUN_TEXT = 'only the final submit is held back. Earlier steps, such as creating an account, uploading your resume or “Save and continue”, still reach the site.';
 export function applyModeInfo(settings) {
   if (settings?.dry_run !== false) {
-    return { key: 'dry', title: 'Dry run', text: 'fills the form, sends nothing' };
+    return { key: 'dry', title: 'Dry run', text: DRY_RUN_TEXT };
   }
   if (settings.apply_mode === 'auto') {
     return { key: 'auto', title: 'Auto', text: 'submits without stopping' };
   }
   return { key: 'review', title: 'Review', text: 'stops before the final submit for your OK' };
 }
+
+/** Which Claude credential the app is using. */
+const CREDENTIALS = {
+  saved: 'A key is saved in the app.',
+  environment: 'Using ANTHROPIC_API_KEY from your environment.',
+  profile: 'Using your `ant auth login` sign-in.',
+};
+export const credentialText = (source) => CREDENTIALS[source] || 'No Claude key or sign-in was found yet.';
 
 const SOURCES = {
   profile: 'Your profile', resume: 'Your resume', answer_bank: 'Saved answer', user: 'You, just now',
