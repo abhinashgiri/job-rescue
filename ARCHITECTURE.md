@@ -56,6 +56,9 @@ job-rescue/
     db.py            FOUNDATION (done)  sqlite schema + helpers
     config.py        FOUNDATION (done)  data dir, settings, secret store
     events.py        FOUNDATION (done)  in-process pub/sub -> SSE
+    repo.py          FOUNDATION (done)  row <-> model helpers (tracks, companies, jobs,
+                                        answers, applications, events): USE THESE, do not
+                                        write parallel SQL for the same reads/writes
     llm.py           FOUNDATION (done)  Claude client factory + structured() helper
     __main__.py      CORE     CLI entry: `python -m jobrescue [--port N] [--no-open]`
     app.py           CORE     FastAPI app factory, router wiring, static files, SSE
