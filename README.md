@@ -6,11 +6,20 @@ Job Rescue is a web app that runs on your own computer, for one person. You give
 
 You need Python 3.11 or newer and a desktop session (the browser window is visible, not headless).
 
+On macOS or Linux, one command sets everything up the first time and starts the app every time after:
+
+```sh
+./run.sh                           # extra arguments pass through, e.g. ./run.sh --port 9000
+```
+
+Or by hand (also the way on Windows):
+
 ```sh
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python -m playwright install chromium
+python -m jobrescue                # --port N, --no-open
 ```
 
 Give it a Claude credential, either in the terminal:
@@ -20,10 +29,6 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 ```
 
 or by pasting an API key under Settings once the app is running. A pasted key is stored in the OS keychain when one is usable, otherwise in `~/.jobrescue/secrets.json` with mode 0600. If there are several, the order is: key saved in the app, environment, `ant auth login`. Settings and the startup banner say which one is in use.
-
-```sh
-python -m jobrescue                # --port N, --no-open
-```
 
 The app opens at http://127.0.0.1:8787 and answers only on this computer.
 
