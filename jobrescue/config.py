@@ -57,6 +57,49 @@ def browser_profile_dir() -> Path:
     return _subdir("browser-profile")
 
 
+# --- server mode ------------------------------------------------------------
+#
+# The default is a local app on 127.0.0.1 with no login. With JOBRESCUE_MODE=server the
+# app may be reached from the internet, so it requires a password login, answers only
+# for the public host names it is told about, and shows the apply agent's browser
+# through a remote view inside the page. See "Server mode" in ARCHITECTURE.md.
+
+MIN_SERVER_PASSWORD_LENGTH = 12
+
+
+def server_mode() -> bool:
+    return os.environ.get("JOBRESCUE_MODE", "").strip().lower() == "server"
+
+
+def server_password() -> str:
+    """The login password for server mode, set by whoever deploys it (never stored by the app)."""
+    return os.environ.get("JOBRESCUE_PASSWORD", "")
+
+
+def public_hosts() -> list[str]:
+    """Host names (no scheme, no port) the server answers for, besides loopback."""
+    names: list[str] = []
+    for var in ("JOBRESCUE_PUBLIC_HOST", "RAILWAY_PUBLIC_DOMAIN"):
+        for part in os.environ.get(var, "").split(","):
+            name = part.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0].split(":")[0]
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def vnc_address() -> tuple[str, int]:
+    """Where the container's VNC server for the agent's browser listens (loopback only)."""
+    try:
+        port = int(os.environ.get("JOBRESCUE_VNC_PORT", "5900"))
+    except ValueError:
+        port = 5900
+    return ("127.0.0.1", port)
+
+
+def browser_view_enabled() -> bool:
+    return server_mode() and os.environ.get("JOBRESCUE_BROWSER_VIEW", "1") != "0"
+
+
 # --- settings / profile / filters -------------------------------------------
 
 

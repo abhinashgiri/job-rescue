@@ -273,3 +273,95 @@ cannot drive the app.
 - Do not launch or install a browser, and do not call real job boards or the real
   Claude API from tests or while developing here. (This build machine has no access to
   them.) Use recorded/hand-written fixtures and the fakes.
+
+## Server mode
+
+Default is the local app above. `JOBRESCUE_MODE=server` turns the same code into a
+single-user hosted app. Everything in this section applies ONLY in server mode; local
+mode must behave exactly as before.
+
+Environment (set by whoever deploys; the app never stores or prints them):
+
+| Variable | Meaning |
+|---|---|
+| `JOBRESCUE_MODE=server` | switches server mode on |
+| `JOBRESCUE_PASSWORD` | the one login password; the app refuses to start in server mode if it is unset or shorter than 12 characters |
+| `JOBRESCUE_PUBLIC_HOST` | comma list of public host names the app answers for (`RAILWAY_PUBLIC_DOMAIN` is added automatically) |
+| `PORT` | port to bind on 0.0.0.0 (default 8787) |
+| `JOBRESCUE_HOME` | data dir; point it at a persistent volume (`/data` in the image) |
+| `JOBRESCUE_VNC_PORT` | loopback port of the VNC server showing the agent's browser (default 5900) |
+| `JOBRESCUE_BROWSER_VIEW=0` | turns the browser view off |
+| `JOBRESCUE_CHROMIUM_NO_SANDBOX=1` | launch Chromium with `--no-sandbox` (needed in most containers; set by the image) |
+
+`config.py` exposes these: `server_mode()`, `server_password()`, `public_hosts()`,
+`vnc_address()`, `browser_view_enabled()`. `config.base_url()` stays the INTERNAL
+address `http://127.0.0.1:{PORT}` in server mode: it is what the agent's own browser
+(inside the container) uses for the practice board.
+
+### Access rules (owner: SERVER-AUTH, in `jobrescue/api/security.py` + `api/session.py`)
+
+- Host header: loopback names as before, plus `config.public_hosts()`. Anything else 403.
+- Login: `POST /api/login {password}` compares in constant time with
+  `config.server_password()`; on success sets cookie `jr_session` (random 32-byte token,
+  server-side session table in memory with 7-day expiry, sliding) with `HttpOnly`,
+  `SameSite=Strict`, `Path=/`, and `Secure` whenever the request arrived over https
+  (`X-Forwarded-Proto: https`) or the host is not loopback. Failed logins are rate limited
+  per client address AND globally (5 failures -> lockout that doubles from 30 s up to
+  15 min; `429` with `Retry-After`). Sessions die on restart; that is fine.
+  `POST /api/logout` clears it. `GET /api/session` -> `{server_mode, authenticated}`
+  (always reachable). The password is never logged or echoed.
+- Without a valid session, in server mode, only these are reachable: `GET /api/session`,
+  `POST /api/login`, `GET /api/health` (reduced to `{ok, version, server_mode}`), the
+  login page and the static assets it needs (the SPA shell and its JS/CSS are fine to
+  serve; they hold no data), and `/demo/*` when BOTH the Host header is a loopback name
+  AND the TCP peer is loopback (that is the agent's browser inside the container; the
+  hosting proxy always sends the public Host). Everything else: `401 {"detail": ...}`
+  for `/api`, `/files`, `/browser`; pages redirect to `/`.
+- The `X-JobRescue: 1` rule on non-GET `/api` requests stays (it is the CSRF defence
+  together with `SameSite=Strict`); `POST /api/login` needs it too.
+- The client address for rate limiting is the last hop in `X-Forwarded-For` when the TCP
+  peer is a private/loopback address (a hosting proxy), else the TCP peer.
+- Responses add `Strict-Transport-Security: max-age=31536000` when the request came
+  over https, and `Cache-Control: no-store` on everything under `/api`, `/files`,
+  `/browser/ws`.
+- `GET /api/health` (authenticated) adds `server_mode: bool` and `browser_view: bool`.
+- `__main__`: `--server` (or the env var) binds 0.0.0.0:`$PORT`, never opens a local
+  browser tab, passes `proxy_headers=True`/`forwarded_allow_ips="*"` to uvicorn, and exits
+  with a clear message if the password is missing or too short. Local mode never binds
+  anything but 127.0.0.1, whatever the environment says, unless server mode is on.
+
+### Browser view (owner: BROWSER-VIEW)
+
+In the container the agent's Chromium runs headed on a virtual display (Xvfb) with a
+small window manager, and `x11vnc` serves that display on 127.0.0.1:5900 with no VNC
+password (it is unreachable from outside; the app is the only way in).
+
+- `jobrescue/browserview.py`: `router` with
+  - `GET /browser/` : a minimal viewer page (vendored noVNC ES modules under
+    `jobrescue/static/vendor/novnc/`, no CDN) that connects to `/browser/ws`, scales to
+    fit, forwards keyboard and mouse, and shows a plain message when the view is off or
+    the display is not running. It is meant to be embedded in an `<iframe>` by the UI and
+    also opened on its own.
+  - `WS /browser/ws` : a binary WebSocket <-> TCP bridge to `config.vnc_address()`.
+    It must check, before accepting: server mode and `browser_view_enabled()`, a valid
+    session (same cookie; SERVER-AUTH exposes `session.is_valid(token) -> bool` and
+    `session.COOKIE_NAME`), and that the `Origin` header's host equals the request's Host
+    (cross-site WebSocket hijacking defence). One viewer at a time is fine (a second
+    connection replaces the first). Close codes: 1008 for refused, 1011 when the VNC
+    server is not reachable.
+  - `status() -> {"enabled": bool, "running": bool}` (running = a TCP connect to the
+    VNC address succeeds), used by health.
+- `PlaywrightSession`: when `JOBRESCUE_CHROMIUM_NO_SANDBOX=1`, pass
+  `chromium_sandbox=False` / `args=["--no-sandbox"]`. Nothing else changes: still headed,
+  still no stealth. In server mode `bring_to_front` is a no-op-safe call.
+- `deploy/Dockerfile`, `deploy/entrypoint.sh`, `deploy/README.md` (how to run the image
+  locally and on a host with a volume), `.dockerignore`.
+
+### UI in server mode (owner: FRONTEND)
+
+Login screen when `GET /api/session` says `server_mode && !authenticated` (any 401 from
+the API returns the UI to it); a Log out control; in Applications, the live browser view
+(`<iframe src="/browser/">`) shown while an application is active, with wording that says
+"in the browser view below" instead of "in the browser window"; links to practice-board
+pages are rewritten to same-origin relative `/demo/...` paths (stored job URLs point at
+the container-internal address).
