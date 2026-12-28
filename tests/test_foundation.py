@@ -65,3 +65,17 @@ def test_repo_application_lifecycle():
     a2 = repo.add_answer("notice period?", "30 days")
     answers = repo.list_answers()
     assert len(answers) == 1 and answers[0].answer == "30 days" and a1.id != a2.id
+
+
+def test_credential_source_sees_env_and_ant_profile(tmp_path, monkeypatch):
+    assert config.credential_source() == ""
+    creds = tmp_path / "ant" / "credentials"
+    creds.mkdir(parents=True)
+    (creds / "default.json").write_text("{}")
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "ant"))
+    assert config.credential_source() == "profile" and config.get_settings().api_key_set is True
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-a-real-key")
+    assert config.credential_source() == "environment"
+    config.set_secret(config.API_KEY_SECRET, "sk-test-not-a-real-key-2")
+    assert config.credential_source() == "saved"
+    assert "credential_source" not in db.kv_get("settings", {})

@@ -11,4 +11,6 @@ def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBRESCUE_NO_KEYRING", "1")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PROFILE", raising=False)
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "no-ant-profile"))
     yield

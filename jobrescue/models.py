@@ -28,6 +28,7 @@ class Settings(BaseModel):
     include_demo_board: bool = True  # show the built-in practice board in search
     # Read-only, filled by the API layer; never stored.
     api_key_set: bool = False
+    credential_source: str = ""  # "saved" | "environment" | "profile" | ""
 
 
 class Education(BaseModel):

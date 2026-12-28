@@ -64,14 +64,15 @@ def get_settings() -> Settings:
     from . import db
 
     settings = Settings.model_validate(db.kv_get("settings", {}) or {})
-    settings.api_key_set = has_api_key()
+    settings.credential_source = credential_source()
+    settings.api_key_set = bool(settings.credential_source)
     return settings
 
 
 def save_settings(settings: Settings) -> Settings:
     from . import db
 
-    db.kv_set("settings", settings.model_dump(exclude={"api_key_set"}))
+    db.kv_set("settings", settings.model_dump(exclude={"api_key_set", "credential_source"}))
     return get_settings()
 
 
@@ -192,8 +193,32 @@ def delete_secret(name: str) -> None:
         _write_file_secrets(secrets)
 
 
+def _ant_profile_dir() -> Path:
+    """Where `ant auth login` keeps its profiles (the Python SDK reads the same place)."""
+    custom = os.environ.get("ANTHROPIC_CONFIG_DIR")
+    if custom:
+        return Path(custom).expanduser()
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "Anthropic"
+    return Path.home() / ".config" / "anthropic"
+
+
+def credential_source() -> str:
+    """Which Claude credential the app would use: "saved" (entered in the app),
+    "environment" (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN), "profile" (an
+    `ant auth login` sign-in), or "" when none is visible. Never returns the secret."""
+    if get_secret(API_KEY_SECRET):
+        return "saved"
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return "environment"
+    try:
+        if os.environ.get("ANTHROPIC_PROFILE") or any((_ant_profile_dir() / "credentials").glob("*.json")):
+            return "profile"
+    except OSError:
+        pass
+    return ""
+
+
 def has_api_key() -> bool:
     """True when the app can find a Claude credential without asking the user."""
-    if get_secret(API_KEY_SECRET):
-        return True
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    return bool(credential_source())
