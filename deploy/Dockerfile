@@ -3,10 +3,11 @@
 # This image has not been built or run by its authors; see deploy/README.md.
 FROM python:3.12-slim-bookworm
 
-# Playwright adds Chromium's own libraries further down. tzdata makes the variable TZ work.
+# Playwright adds Chromium's own libraries further down. tzdata makes the variable TZ work;
+# libatomic1 is needed by the Node program inside the Playwright package.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      gosu openbox tini tzdata x11vnc xvfb \
+      gosu libatomic1 openbox tini tzdata x11vnc xvfb \
       fonts-liberation fonts-noto-cjk fonts-noto-color-emoji fonts-noto-core \
  && rm -rf /var/lib/apt/lists/*
 
